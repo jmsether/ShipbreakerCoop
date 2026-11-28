@@ -70,6 +70,26 @@ namespace ShipbreakerCoop
         private readonly HashSet<uint> mExplodedSent = new HashSet<uint>();
         private EntityQuery mExplodingQuery;
         private World mExplodingQueryWorld;
+
+        // Melting and dissolving: effects that end with the part gone (see PollMelting / ClientEffect).
+        private const byte kEffectMelt = 0;
+        private const byte kEffectDissolve = 1;
+        private const int kMaxEffectIds = 600;
+        private readonly HashSet<Entity> mEffectSent = new HashSet<Entity>();           // host: already announced
+        private readonly List<uint> mEffectIds = new List<uint>(64);
+        private readonly List<uint> mEffectIdsHere = new List<uint>(64);
+        private readonly Dictionary<Entity, float> mClientMelting = new Dictionary<Entity, float>(); // client: started here, until
+        private readonly List<Entity> mMeltingDone = new List<Entity>();
+        private EntityQuery mMeltingQuery;
+        private EntityQuery mDissolvingQuery;
+        private World mMeltQueryWorld;
+        private bool mMeltPollOff;
+        private bool mLoggedMeltTimes;
+        private bool mLoggedDissolveTime;
+
+        // Client: how long the host took to show something for our own cuts and stinger melts.
+        private readonly ReplyTimer mCutTimer = new ReplyTimer();
+        private readonly ReplyTimer mMeltTimer = new ReplyTimer();
         private float mNextDestroyPoll;
         private float mNextClientPrune;
 
@@ -111,6 +131,10 @@ namespace ShipbreakerCoop
             mGlow.Clear();
             mDestroyed.Clear();
             mExplodedSent.Clear();
+            mEffectSent.Clear();
+            mClientMelting.Clear();
+            mCutTimer.Reset();
+            mMeltTimer.Reset();
         }
 
         public void Tick()
@@ -134,7 +158,7 @@ namespace ShipbreakerCoop
                 StructurePart old = ev.OldPart;
                 if (old == null || ev.NewParts == null || ev.NewParts.Length == 0 || ev.SplitInfo.Planes == null)
                 {
-                    return;
+                    return; // a cut the game turned into a dissolve or an explosion: nothing was split
                 }
                 if (mMgr.IsHost && NetRegistry.Active)
                 {
@@ -315,6 +339,7 @@ namespace ShipbreakerCoop
             if (CoopManager.HostWithWorldPeers)
             {
                 PollExploding(); // before the destroy check, so a part's explosion goes out before its removal
+                PollMelting();
             }
             if (now >= mNextDestroyPoll)
             {
@@ -339,6 +364,10 @@ namespace ShipbreakerCoop
                 if (mExplodedSent.Count > 512)
                 {
                     mExplodedSent.Clear();
+                }
+                if (mEffectSent.Count > 512)
+                {
+                    mEffectSent.Clear(); // anything still melting is announced again; clients ignore the repeat
                 }
             }
             if (mRemoteStingers.Count > 0)
@@ -424,6 +453,177 @@ namespace ShipbreakerCoop
             }
         }
 
+        /// <summary>
+        /// Host: look for parts that have started melting (cutter on a small part or a cut point, the stinger) or
+        /// dissolving (burnt-out parts), and tell clients once. The game takes seconds over either, and until now
+        /// clients only heard about the end, when the part was removed: a friend's own cut showed nothing at all
+        /// for that long. If anything here fails, this poll switches itself off and clients fall back to that.
+        /// </summary>
+        private void PollMelting()
+        {
+            if (mMeltPollOff || !GameInfo.HasWorld)
+            {
+                return;
+            }
+            try
+            {
+                World world = World.DefaultGameObjectInjectionWorld;
+                EntityManager em = world.EntityManager;
+                if (mMeltQueryWorld != world)
+                {
+                    mMeltingQuery = em.CreateEntityQuery(ComponentType.ReadOnly<VaporizationComponent>());
+                    // The game switches a dissolving part off (Disabled) one frame after it starts.
+                    mDissolvingQuery = em.CreateEntityQuery(new EntityQueryDesc
+                    {
+                        All = new[] { ComponentType.ReadOnly<DissolvingComponent>() },
+                        Options = EntityQueryOptions.IncludeDisabled
+                    });
+                    mMeltQueryWorld = world; // owned by that world; they go away with it
+                }
+                if (!mLoggedMeltTimes)
+                {
+                    mLoggedMeltTimes = true;
+                    LogMeltTimes();
+                }
+                AnnounceStarted(em, mMeltingQuery, kEffectMelt);
+                AnnounceStarted(em, mDissolvingQuery, kEffectDissolve);
+            }
+            catch (Exception ex)
+            {
+                mMeltPollOff = true;
+                CoopPlugin.Log.LogWarning("Melting parts can't be announced to friends (this is reported once); they will see them disappear late, as before: " + ex.Message);
+            }
+        }
+
+        private void AnnounceStarted(EntityManager em, EntityQuery query, byte kind)
+        {
+            if (query.CalculateEntityCount() == 0)
+            {
+                return;
+            }
+            using (NativeArray<Entity> found = query.ToEntityArray(Allocator.TempJob))
+            {
+                for (int i = 0; i < found.Length && i < 256; i++)
+                {
+                    Entity e = found[i];
+                    if (mEffectSent.Contains(e) || (kind == kEffectMelt && !em.GetComponentData<VaporizationComponent>(e).IsDissolving))
+                    {
+                        continue; // sent already, or only heating up so far (it may still cool down)
+                    }
+                    mEffectSent.Add(e);
+                    HostAnnounceEffect(em, e, kind);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Host: name exactly the parts this effect will remove. A melt sits on one part or on a whole group; a
+        /// dissolve sits on one part but takes its group with it at the end. If any of those parts has no network
+        /// id the list would be incomplete, so nothing is sent.
+        /// </summary>
+        private void HostAnnounceEffect(EntityManager em, Entity e, byte kind)
+        {
+            mEffectIds.Clear();
+            byte type = 0;
+            bool group;
+            bool whole;
+            if (kind == kEffectMelt)
+            {
+                type = (byte)em.GetComponentData<VaporizationComponent>(e).Type;
+                group = em.HasComponent<PartConnection>(e);
+                whole = group ? AddMemberIds(em, e, Entity.Null, mEffectIds) : AddPartId(e, mEffectIds);
+            }
+            else
+            {
+                whole = AddPartId(e, mEffectIds); // first in the list: the part the dissolve is on
+                Entity g = GroupOf(em, e);
+                group = g != Entity.Null;
+                if (group)
+                {
+                    whole &= AddMemberIds(em, g, e, mEffectIds);
+                }
+                if (!mLoggedDissolveTime && em.HasComponent<DissolvableComponent>(e))
+                {
+                    mLoggedDissolveTime = true;
+                    CoopPlugin.Log.LogInfo($"First dissolving part this session: the game takes {em.GetComponentData<DissolvableComponent>(e).DissolvingTime:0.0} s over it.");
+                }
+            }
+            if (!whole || mEffectIds.Count == 0 || mEffectIds.Count > kMaxEffectIds)
+            {
+                SyncStats.Add("effectUnsendable");
+                return;
+            }
+            var w = mW.Begin(Msg.Effect);
+            w.Write(kind);
+            w.Write(type);
+            w.Write(group);
+            w.Write((ushort)mEffectIds.Count);
+            foreach (uint id in mEffectIds)
+            {
+                w.Write(id);
+            }
+            mMgr.BroadcastWorld(mW.ToArray(), true);
+            SyncStats.Add(kind == kEffectMelt ? "effectSentMelt" : "effectSentDissolve");
+            CoopPlugin.Verbose($"{(kind == kEffectMelt ? "Melt" : "Dissolve")} started on #{mEffectIds[0]} ({mEffectIds.Count} part(s))");
+        }
+
+        private static bool AddPartId(Entity part, List<uint> into)
+        {
+            StructurePart p = GameInfo.PartOfEntity(part);
+            if (p == null || !NetRegistry.TryGetId(p, out uint id))
+            {
+                return false;
+            }
+            into.Add(id);
+            return true;
+        }
+
+        /// <summary>The group entity this part belongs to, or Entity.Null.</summary>
+        private static Entity GroupOf(EntityManager em, Entity part)
+        {
+            if (!em.HasComponent<StructureGroupMember>(part))
+            {
+                return Entity.Null;
+            }
+            Entity g = em.GetComponentData<StructureGroupMember>(part).GroupEntity;
+            return em.Exists(g) && em.HasComponent<PartConnection>(g) ? g : Entity.Null;
+        }
+
+        /// <summary>Adds the id of every part in the group except <paramref name="skip"/>. False if one of them has no id.</summary>
+        private static bool AddMemberIds(EntityManager em, Entity group, Entity skip, List<uint> into)
+        {
+            DynamicBuffer<PartConnection> members = em.GetBuffer<PartConnection>(group);
+            bool whole = true;
+            for (int i = 0; i < members.Length && into.Count <= kMaxEffectIds; i++)
+            {
+                Entity m = members[i].Value;
+                if (m != skip && em.Exists(m))
+                {
+                    whole &= AddPartId(m, into);
+                }
+            }
+            return whole;
+        }
+
+        /// <summary>Host, once per session: how long the game takes to melt a part away, per kind (it is the wait clients used to see).</summary>
+        private static void LogMeltTimes()
+        {
+            VaporizationSettings settings = Main.Instance != null && Main.Instance.MainSettings != null ? Main.Instance.MainSettings.VaporizationSettings : null;
+            if (settings == null)
+            {
+                return;
+            }
+            var sb = new System.Text.StringBuilder("Melt times in this game:");
+            foreach (VaporizationType t in new[] { VaporizationType.BoneSaw, VaporizationType.Scalpel, VaporizationType.Generic, VaporizationType.Frozen })
+            {
+                if (settings.TryGetVaporizationDefinition(t, out VaporizationDefinition def) && def != null)
+                {
+                    sb.Append(' ').Append(t).Append(' ').Append(def.DissolveTime.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)).Append(" s,");
+                }
+            }
+            CoopPlugin.Log.LogInfo(sb.ToString().TrimEnd(','));
+        }
+
         public void HostOnClientAction(Msg type, Peer peer, BinaryReader r)
         {
             if (!NetRegistry.Active)
@@ -436,13 +636,16 @@ namespace ShipbreakerCoop
                 {
                     uint id = r.ReadUInt32();
                     SplitData data = SplitData.Read(r);
+                    SyncStats.Add("cutReqIn");
                     if (!NetRegistry.TryGetPart(id, out StructurePart part))
                     {
+                        SyncStats.Add("cutReqPartGone");
                         CoopPlugin.Verbose($"{peer.Name} cut #{id}, which no longer exists.");
                         return;
                     }
                     SplitInfo info = data.ToWorld(part.transform);
                     Main.EventSystem.Post(RequestHierarchySplitEvent.GetEvent(part, info));
+                    SyncStats.Add(CutOutcome(part)); // the game decided inside that call
                     CoopPlugin.Verbose($"{peer.Name} cut #{id}");
                     break;
                 }
@@ -472,6 +675,40 @@ namespace ShipbreakerCoop
                     break;
                 }
             }
+        }
+
+        /// <summary>
+        /// Host: what the game did with a friend's cut, as a counter name. Only a real split shows up at once for
+        /// the friend; a melt or dissolve takes seconds, and "cutReqSplitOrDropped" minus the splits sent is what
+        /// the game dropped.
+        /// </summary>
+        private static string CutOutcome(StructurePart part)
+        {
+            if (part == null || !GameInfo.TryGetEntity(part, out Entity e))
+            {
+                return "cutReqSplitOrDropped";
+            }
+            EntityManager em = GameInfo.EM;
+            if (em.HasComponent<DissolvingComponent>(e))
+            {
+                return "cutReqDissolve";
+            }
+            if (em.HasComponent<ExplodingComponent>(e) || em.HasComponent<GroupExplodingComponent>(e))
+            {
+                return "cutReqExplode";
+            }
+            Entity g = GroupOf(em, e);
+            return IsMelted(em, e) || (g != Entity.Null && IsMelted(em, g)) ? "cutReqMelt" : "cutReqSplitOrDropped";
+        }
+
+        private static bool IsMelted(EntityManager em, Entity e)
+        {
+            if (!em.HasComponent<VaporizationComponent>(e))
+            {
+                return false;
+            }
+            VaporizationComponent v = em.GetComponentData<VaporizationComponent>(e);
+            return v.IsDissolving || (v.MaxVaporization > 0f && v.VaporizationAmount >= v.MaxVaporization);
         }
 
         private void HostApplyRemoteStingers()
@@ -687,6 +924,7 @@ namespace ShipbreakerCoop
             if (LocalActionDepth > 0 && ev.SplitInfo.Planes != null)
             {
                 SyncStats.Add("cutsForwarded");
+                mCutTimer.Asked(id, Time.unscaledTime);
                 var w = mW.Begin(Msg.CutRequest);
                 w.Write(id);
                 SplitData.FromWorld(ev.SplitInfo, part.transform).Write(w);
@@ -841,6 +1079,7 @@ namespace ShipbreakerCoop
                     return false;
                 }
                 SyncStats.Add("splitApplied");
+                Shown(oldId, "Split");
                 SplitInfo info = data.ToWorld(part.transform);
                 buffer.Add(sQueuedSplitCtor.Invoke(new object[] { part, info }));
                 mPendingByInstance[part.GetInstanceID()] = new PendingSplit
@@ -866,6 +1105,21 @@ namespace ShipbreakerCoop
                     case Msg.Explode:
                     case Msg.Interact:
                         return NetRegistry.TryGetPart(r.ReadUInt32(), out _);
+                    case Msg.Effect:
+                    {
+                        r.ReadByte();
+                        r.ReadByte();
+                        r.ReadBoolean();
+                        int n = r.ReadUInt16();
+                        for (int i = 0; i < n && i < kMaxEffectIds; i++)
+                        {
+                            if (!NetRegistry.TryGetPart(r.ReadUInt32(), out _))
+                            {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
                     case Msg.GroupState:
                         return false; // wait until the splits queued in this call have finished
                     case Msg.Dejoint:
@@ -918,6 +1172,9 @@ namespace ShipbreakerCoop
                     }
                     case Msg.Explode:
                         ClientExplode(r.ReadUInt32());
+                        break;
+                    case Msg.Effect:
+                        ClientEffect(r);
                         break;
                     case Msg.Dejoint:
                     {
@@ -1102,6 +1359,7 @@ namespace ShipbreakerCoop
         /// <summary>Remove a part the host destroyed, the same way the game removes a part it has just split.</summary>
         private void ClientDestroy(uint id)
         {
+            Shown(id, "Destroy");
             if (!NetRegistry.TryGetPart(id, out StructurePart part))
             {
                 SyncStats.Add(NetRegistry.WasEverKnown(id) ? "destroyAlreadyGone" : "destroyUnknownPart");
@@ -1122,8 +1380,155 @@ namespace ShipbreakerCoop
             DestroyObjectsSystem.TryMarkForDestruction(em, e);
         }
 
+        /// <summary>
+        /// Client: the host says a melt or dissolve has started on exactly these parts and will end with them gone.
+        /// Start the same thing here with the game's own code, so it glows, fades and disappears as it does for the
+        /// host instead of sitting untouched until the host removes it. The game then removes the parts itself, so
+        /// this only runs when what would go here is exactly what the host named; in every other case nothing
+        /// happens and the parts disappear when the host removes them, as before.
+        /// </summary>
+        private void ClientEffect(BinaryReader r)
+        {
+            byte kind = r.ReadByte();
+            byte type = r.ReadByte();
+            bool group = r.ReadBoolean();
+            int n = r.ReadUInt16();
+            if (n == 0 || n > kMaxEffectIds || (kind != kEffectMelt && kind != kEffectDissolve) || (!group && n != 1))
+            {
+                SyncStats.Add("effectMalformed");
+                return;
+            }
+            mEffectIds.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                mEffectIds.Add(r.ReadUInt32());
+            }
+            if (!NetRegistry.TryGetPart(mEffectIds[0], out StructurePart first) || !GameInfo.TryGetEntity(first, out Entity part))
+            {
+                SyncStats.Add("effectUnknownPart");
+                return;
+            }
+            EntityManager em = GameInfo.EM;
+            Entity groupHere = GroupOf(em, part);
+            if (group)
+            {
+                mEffectIdsHere.Clear();
+                if (groupHere == Entity.Null || !AddMemberIds(em, groupHere, Entity.Null, mEffectIdsHere) || !SyncRails.SameIds(mEffectIds, mEffectIdsHere))
+                {
+                    SyncStats.Add("effectGroupDiffers");
+                    return;
+                }
+            }
+            else if (kind == kEffectDissolve && groupHere != Entity.Null)
+            {
+                SyncStats.Add("effectGroupDiffers"); // a dissolve takes the part's group with it: the host has none, we do
+                return;
+            }
+            bool started = kind == kEffectMelt
+                ? ClientStartMelt(em, group ? groupHere : part, group, type)
+                : ClientStartDissolve(em, part);
+            if (started)
+            {
+                SyncStats.Add("effectApplied");
+                foreach (uint id in mEffectIds)
+                {
+                    Shown(id, "Effect");
+                }
+            }
+        }
+
+        private bool ClientStartMelt(EntityManager em, Entity target, bool group, byte type)
+        {
+            // An explosive part turns a melt into an explosion; those come from the host as Explode.
+            bool explosive = em.HasComponent<ExplosiveComponent>(target);
+            if (group)
+            {
+                DynamicBuffer<PartConnection> members = em.GetBuffer<PartConnection>(target);
+                for (int i = 0; i < members.Length && !explosive; i++)
+                {
+                    explosive = em.Exists(members[i].Value) && em.HasComponent<ExplosiveComponent>(members[i].Value);
+                }
+            }
+            if (explosive)
+            {
+                SyncStats.Add("effectExplosiveSkipped");
+                return false;
+            }
+            bool has = em.HasComponent<VaporizationComponent>(target);
+            VaporizationComponent v = has ? em.GetComponentData<VaporizationComponent>(target) : default(VaporizationComponent);
+            if (v.IsDissolving)
+            {
+                SyncStats.Add("effectAlreadyRunning");
+                return false;
+            }
+            // Fully heated, as the game itself sets it when a cut melts a part; its own system takes it from there.
+            v.Type = Enum.IsDefined(typeof(VaporizationType), (int)type) ? (VaporizationType)type : VaporizationType.Generic;
+            v.MaxVaporization = v.MaxVaporization > 0f ? v.MaxVaporization : 1f;
+            v.VaporizationAmount = v.MaxVaporization;
+            v.ModifiedThisFrame = true;
+            if (has)
+            {
+                em.SetComponentData(target, v);
+            }
+            else
+            {
+                em.AddComponentData(target, v);
+            }
+            mClientMelting[target] = Time.unscaledTime + 5f; // keeps our own "hold just short of melted" off it meanwhile
+            return true;
+        }
+
+        private static bool ClientStartDissolve(EntityManager em, Entity part)
+        {
+            if (!em.HasComponent<DissolvableComponent>(part))
+            {
+                SyncStats.Add("effectNotDissolvable");
+                return false;
+            }
+            if (em.HasComponent<DissolvingComponent>(part))
+            {
+                SyncStats.Add("effectAlreadyRunning");
+                return false;
+            }
+            var ecb = new EntityCommandBuffer(Allocator.TempJob);
+            try
+            {
+                ElementalUtils.AddDissolvingComponent(em, ecb, part);
+                ecb.Playback(em);
+            }
+            finally
+            {
+                ecb.Dispose();
+            }
+            return true;
+        }
+
+        /// <summary>Client: the host's first visible answer for this part (see <see cref="DescribeFeedback"/>).</summary>
+        private void Shown(uint id, string kind)
+        {
+            double now = Time.unscaledTime;
+            mCutTimer.Answered(id, kind, now);
+            mMeltTimer.Answered(id, kind, now);
+        }
+
+        /// <summary>
+        /// Client: how long the host took to show something for this player's own cuts and stinger melts in the
+        /// last report period, by what arrived first, e.g. "cuts Split 4 (avg 0.09 s, max 0.14 s) | melts Effect 2
+        /// (avg 0.11 s, max 0.12 s)". "Destroy" with seconds means the old late behaviour; "" when there was nothing.
+        /// </summary>
+        public string DescribeFeedback()
+        {
+            double now = Time.unscaledTime;
+            string cuts = mCutTimer.Flush(now);
+            string melts = mMeltTimer.Flush(now);
+            return (cuts.Length > 0 ? "cuts " + cuts : string.Empty)
+                + (cuts.Length > 0 && melts.Length > 0 ? " | " : string.Empty)
+                + (melts.Length > 0 ? "melts " + melts : string.Empty);
+        }
+
         private void ClientExplode(uint id)
         {
+            Shown(id, "Explode");
             if (!NetRegistry.TryGetPart(id, out StructurePart part) || !GameInfo.TryGetEntity(part, out Entity entity))
             {
                 return;
@@ -1165,6 +1570,21 @@ namespace ShipbreakerCoop
                 mDestroyed.Clear();
                 NetRegistry.CollectDestroyed(mDestroyed); // just forget parts that no longer exist here
                 mDestroyed.Clear();
+                if (mClientMelting.Count > 0)
+                {
+                    mMeltingDone.Clear();
+                    foreach (KeyValuePair<Entity, float> kv in mClientMelting)
+                    {
+                        if (Time.unscaledTime > kv.Value)
+                        {
+                            mMeltingDone.Add(kv.Key);
+                        }
+                    }
+                    foreach (Entity e in mMeltingDone)
+                    {
+                        mClientMelting.Remove(e);
+                    }
+                }
             }
             if (mPendingByInstance.Count > 0)
             {
@@ -1272,9 +1692,9 @@ namespace ShipbreakerCoop
                 {
                     continue; // our own stinger is already driving this one
                 }
-                if (!TryGetStingerEntity(part, out EntityManager em, out Entity entity))
+                if (!TryGetStingerEntity(part, out EntityManager em, out Entity entity) || mClientMelting.ContainsKey(entity))
                 {
-                    continue;
+                    continue; // (the host says this one is melting away: don't hold it back)
                 }
                 float mass = 0f;
                 if (em.HasComponent<MassComponent>(entity))
@@ -1337,9 +1757,9 @@ namespace ShipbreakerCoop
                 return;
             }
             VaporizationComponent v = em.GetComponentData<VaporizationComponent>(entity);
-            if (v.MaxVaporization <= 0f || v.IsDissolving)
+            if (v.MaxVaporization <= 0f || v.IsDissolving || mClientMelting.ContainsKey(entity))
             {
-                return;
+                return; // (the last: the host says it is melting away, so the hold below no longer applies)
             }
             const float kHold = 0.97f;
             float fraction = v.VaporizationAmount / v.MaxVaporization;
@@ -1348,6 +1768,7 @@ namespace ShipbreakerCoop
                 v.VaporizationAmount = v.MaxVaporization * kHold;
                 em.SetComponentData(entity, v);
                 fraction = 1f;
+                mMeltTimer.Asked(id, Time.unscaledTime);
             }
             mStingerProgress.TryGetValue(id, out float prev);
             mStingerProgress[id] = Mathf.Max(prev, fraction);

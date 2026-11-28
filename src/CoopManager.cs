@@ -45,6 +45,9 @@ namespace ShipbreakerCoop
         /// <summary>Snapshot transfer this peer is waiting on (0 = none) and the last one sent.</summary>
         public int PendingTransfer;
         public int LastTransfer;
+
+        /// <summary>Host: the earliest time another stats line from this peer is written to the log.</summary>
+        public float NextStatsLine;
     }
 
     /// <summary>Owns the session: roles, peers, message routing and the per-frame tick of every subsystem.</summary>
@@ -775,6 +778,7 @@ namespace ShipbreakerCoop
                 case Msg.Split:
                 case Msg.Destroy:
                 case Msg.Explode:
+                case Msg.Effect:
                 case Msg.Dejoint:
                     if (Role == Role.Client)
                     {
@@ -839,7 +843,41 @@ namespace ShipbreakerCoop
                 case Msg.PoseRest:
                     Poses.OnPoses(peer, type == Msg.PoseRest, r, buffer, length);
                     break;
+                case Msg.Stats:
+                    if (Role == Role.Host && peer.InWorldStream)
+                    {
+                        HostOnStats(peer, r);
+                    }
+                    break;
             }
+        }
+
+        /// <summary>
+        /// Client: send our half-minute sync summary to the host, so one log file (the host's) shows both sides.
+        /// Most sync problems are only visible in the friend's counters, and that log rarely gets sent along.
+        /// </summary>
+        public void SendStatsToHost(string text)
+        {
+            if (Role != Role.Client || string.IsNullOrEmpty(text))
+            {
+                return;
+            }
+            var w = mW.Begin(Msg.Stats);
+            w.WriteStr(text); // capped at 1024 bytes by WriteStr
+            SendToHost(mW.ToArray(), true);
+        }
+
+        /// <summary>Host: write a friend's summary into our log: cleaned, capped, and at most one line per 10 s per friend.</summary>
+        private void HostOnStats(Peer peer, BinaryReader r)
+        {
+            float now = Time.unscaledTime;
+            if (now < peer.NextStatsLine)
+            {
+                SyncStats.Add("statsLinesDropped");
+                return;
+            }
+            peer.NextStatsLine = now + 10f;
+            CoopPlugin.Log.LogInfo($"From {SyncRails.LogText(peer.Name, 40)} (player {peer.Index + 1}): {SyncRails.LogText(r.ReadStr(), 1000)}");
         }
 
         private void HostOnHello(Peer peer, BinaryReader r)

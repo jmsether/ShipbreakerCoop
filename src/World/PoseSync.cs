@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using BBI.Unity.Game;
+using BBI.Unity.Game.Utilities;
 using HarmonyLib;
+using Unity.Entities;
 using UnityEngine;
 
 namespace ShipbreakerCoop
 {
     /// <summary>
     /// Keeps loose pieces moving the same way for everyone. The host streams every awake rigid body;
-    /// clients steer their copies toward it. While a client grapples, tethers or shoves something it
-    /// "owns" that body and streams it to the host instead, so it feels immediate for them.
+    /// clients steer their copies toward it. While a client grapples, tethers, carries or bumps into
+    /// something it "owns" that body and streams it to the host instead, so it feels immediate for them.
+    /// A body the client owns keeps no host target: nothing the host said before or during the hold may
+    /// pull it back when the hold ends.
     /// </summary>
     internal sealed class PoseSync
     {
@@ -27,6 +31,10 @@ namespace ShipbreakerCoop
         private const float kRotGain = 6f;
         private const float kMaxLead = 0.25f;      // how far past the last update a moving body is predicted
         private const float kUnknownHold = 0.75f;  // how long a moving update waits for a piece that isn't here yet
+        private const float kContactClaim = 1f;    // a body the player's own body touched stays theirs this long after the last touch
+        private const float kContactMargin = 0.15f; // "still touching" = within this distance of the player's bounds
+        private const int kMaxContacts = 8;
+        private const int kMaxRejectLines = 40;    // "Desync check" log lines per session
 
         private sealed class Target
         {
@@ -80,6 +88,8 @@ namespace ShipbreakerCoop
         private readonly Dictionary<int, RemoteOwner> mRemoteOwned = new Dictionary<int, RemoteOwner>();
         private float mNextSend;
         private float mNextAwakeCleanup;
+        private readonly Dictionary<uint, float> mRejectLogged = new Dictionary<uint, float>();
+        private int mRejectLines;
         private static AccessTools.FieldRef<HierarchyProcessor, Dictionary<int, HierarchyParent>> sParents;
 
         // Client
@@ -88,7 +98,14 @@ namespace ShipbreakerCoop
         private float mNextOwnedSend;
         private GrapplingHook mHook;
         private TetherController mTethers;
+        private GrabController mGrab;
         private float mNextFind;
+        private readonly HashSet<Rigidbody> mContacts = new HashSet<Rigidbody>();
+        private readonly List<Rigidbody> mStillTouching = new List<Rigidbody>(kMaxContacts);
+        private readonly Collider[] mOverlap = new Collider[64];
+        private Rigidbody mPlayerBody;
+        private Collider[] mPlayerColliders;
+        private float mNextContactCheck;
         private static AccessTools.FieldRef<TetherController, List<Tether>> sActiveTethers;
 
         public PoseSync(CoopManager mgr)
@@ -104,6 +121,11 @@ namespace ShipbreakerCoop
             mRemoteOwned.Clear();
             mOwnedUntil.Clear();
             mReleased.Clear();
+            mContacts.Clear();
+            mPlayerBody = null;
+            mPlayerColliders = null;
+            mRejectLogged.Clear();
+            mRejectLines = 0;
             mMgr.Groups?.Reset();
         }
 
@@ -398,6 +420,10 @@ namespace ShipbreakerCoop
                 {
                     mTethers = UnityEngine.Object.FindObjectOfType<TetherController>();
                 }
+                if (mGrab == null)
+                {
+                    mGrab = UnityEngine.Object.FindObjectOfType<GrabController>();
+                }
             }
             if (mHook != null && mHook.GrappledRigidbody != null)
             {
@@ -423,6 +449,12 @@ namespace ShipbreakerCoop
                     }
                 }
             }
+            if (mGrab != null)
+            {
+                ClaimCarried(mGrab.LeftHand);
+                ClaimCarried(mGrab.RightHand);
+            }
+            RefreshContacts(now);
 
             mReleased.Clear();
             foreach (KeyValuePair<Rigidbody, float> kv in mOwnedUntil)
@@ -486,6 +518,130 @@ namespace ShipbreakerCoop
             }
         }
 
+        /// <summary>Client: a body carried in a hand is ours like a grappled one, if the player can move it at all.</summary>
+        private void ClaimCarried(HandGrab hand)
+        {
+            if (hand != null && hand.GrabMassRatio < 1f)
+            {
+                Claim(hand.GrabbedRigidbody, 0.75f);
+            }
+        }
+
+        /// <summary>
+        /// Client: the local player's own body ran into this body. The host never sees that (other players have no
+        /// collider there), so it would keep reporting the piece where it was and our copy would be driven straight
+        /// back into the player. Instead the piece becomes ours for a moment, like a grappled one, but only if the
+        /// player can move it and the host is not already moving it (see <see cref="SyncRails.ForContact"/>).
+        /// </summary>
+        public void OnPlayerContact(Rigidbody body, Rigidbody player)
+        {
+            if (body == null || player == null || body.isKinematic || !CoopManager.ClientSynced || !TryRep(body, out _))
+            {
+                return;
+            }
+            if (!mOwnedUntil.ContainsKey(body))
+            {
+                if (mGrab == null)
+                {
+                    SyncStats.Add("contactNoMassRule");
+                    return;
+                }
+                RigidbodyUtils.MassRatio(body, player, out _, out float playerShare, mGrab.RawGrabbedMassRange);
+                bool hostMoving = HostIsMoving(body, out float hostSpeed);
+                SyncRails.ContactClaim verdict = SyncRails.ForContact(playerShare, hostMoving, hostSpeed);
+                if (verdict != SyncRails.ContactClaim.Claim)
+                {
+                    SyncStats.Add(verdict == SyncRails.ContactClaim.BodyTooHeavy ? "contactTooHeavy" : "contactHostMoving");
+                    return;
+                }
+                SyncStats.Add("contactClaims");
+            }
+            Claim(body, kContactClaim);
+            if (mContacts.Count < kMaxContacts)
+            {
+                mContacts.Add(body);
+            }
+            if (mPlayerBody != player)
+            {
+                mPlayerBody = player;
+                mPlayerColliders = player.GetComponentsInChildren<Collider>();
+            }
+        }
+
+        /// <summary>Client: is the host currently streaming this body as moving, and how fast?</summary>
+        private bool HostIsMoving(Rigidbody rb, out float speed)
+        {
+            float now = Time.unscaledTime;
+            foreach (KeyValuePair<uint, Target> kv in mTargets)
+            {
+                Target t = kv.Value;
+                if (!t.Rest && now - t.Time <= kMaxLead && NetRegistry.TryGetPart(kv.Key, out StructurePart part) && GameInfo.BodyOf(part) == rb)
+                {
+                    speed = t.Vel.magnitude;
+                    return true;
+                }
+            }
+            speed = 0f;
+            return false;
+        }
+
+        /// <summary>
+        /// Client: the game only reports the start of a touch, so a long shove needs this: every 0.1 s, bodies the
+        /// player touched and is still (nearly) touching stay ours; the others drop out and are released as usual.
+        /// </summary>
+        private void RefreshContacts(float now)
+        {
+            if (mContacts.Count == 0 || now < mNextContactCheck)
+            {
+                return;
+            }
+            mNextContactCheck = now + 0.1f;
+            mStillTouching.Clear();
+            if (mPlayerBody != null && mPlayerColliders != null)
+            {
+                bool any = false;
+                Bounds reach = default(Bounds);
+                foreach (Collider c in mPlayerColliders)
+                {
+                    if (c == null || !c.enabled || c.isTrigger)
+                    {
+                        continue;
+                    }
+                    if (any)
+                    {
+                        reach.Encapsulate(c.bounds);
+                    }
+                    else
+                    {
+                        reach = c.bounds;
+                        any = true;
+                    }
+                }
+                if (any)
+                {
+                    int n = Physics.OverlapBoxNonAlloc(reach.center, reach.extents + Vector3.one * kContactMargin, mOverlap, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
+                    for (int i = 0; i < n; i++)
+                    {
+                        Rigidbody rb = mOverlap[i] != null ? mOverlap[i].attachedRigidbody : null;
+                        if (rb != null && mContacts.Contains(rb) && !mStillTouching.Contains(rb))
+                        {
+                            mStillTouching.Add(rb);
+                        }
+                    }
+                }
+            }
+            mContacts.Clear();
+            foreach (Rigidbody rb in mStillTouching)
+            {
+                mContacts.Add(rb);
+                Claim(rb, kContactClaim);
+            }
+            if (mStillTouching.Count > 0)
+            {
+                SyncStats.Add("contactRefreshes", mStillTouching.Count);
+            }
+        }
+
         // ------------------------------------------------------------------ receiving
 
         public void OnPoses(Peer from, bool rest, BinaryReader r, byte[] buffer, int length)
@@ -530,6 +686,7 @@ namespace ShipbreakerCoop
                             {
                                 o = new RemoteOwner();
                                 mRemoteOwned[key] = o;
+                                SyncStats.Add("remoteOwnStart");
                             }
                             o.Peer = from;
                             o.Last = now;
@@ -612,7 +769,12 @@ namespace ShipbreakerCoop
                 int key = rb.GetInstanceID();
                 if (mMgr.IsClient && mOwnedUntil.ContainsKey(rb))
                 {
-                    continue; // we are driving this one
+                    // We are driving this one, and what the host said about it is out of date by definition.
+                    // Keeping it was a bug: once the hold ended, a stored "at rest" target pulled the piece back,
+                    // or teleported it to where it was picked up if the hold had lasted over 2 seconds.
+                    mRemoveTargets.Add(kv.Key);
+                    SyncStats.Add("ownedTargetDropped");
+                    continue;
                 }
                 if (!mAppliedThisStep.Add(key))
                 {
@@ -642,6 +804,10 @@ namespace ShipbreakerCoop
                 {
                     mMgr.Groups.Report(id, true, t.Rest || t.Keyframe);
                 }
+                else
+                {
+                    LogRejected(id, rb, part, t, true);
+                }
                 return true;
             }
             if (t.Mass > 0f && rb.mass > 0f)
@@ -653,6 +819,10 @@ namespace ShipbreakerCoop
                     if (mMgr.IsClient)
                     {
                         mMgr.Groups.Report(id, false, t.Rest || t.Keyframe);
+                    }
+                    else
+                    {
+                        LogRejected(id, rb, part, t, false);
                     }
                     return t.Rest;
                 }
@@ -728,6 +898,30 @@ namespace ShipbreakerCoop
             rb.velocity = t.Vel + err * kPosGain;
             rb.angularVelocity = t.AngVel + axis * (angle * Mathf.Deg2Rad * kRotGain);
             return false;
+        }
+
+        /// <summary>
+        /// Host: a friend is moving a piece that is fixed in place, or joined into a different-sized body, here.
+        /// Nothing corrects that yet; these lines (once a minute per piece, a bounded number per session) say
+        /// which case it is so the right repair can be built.
+        /// </summary>
+        private void LogRejected(uint id, Rigidbody rb, Transform part, Target t, bool fixedHere)
+        {
+            float now = Time.unscaledTime;
+            if (mRejectLines >= kMaxRejectLines || (mRejectLogged.TryGetValue(id, out float last) && now - last < 60f))
+            {
+                return;
+            }
+            if (mRejectLogged.Count >= 256)
+            {
+                mRejectLogged.Clear();
+            }
+            mRejectLogged[id] = now;
+            mRejectLines++;
+            StructurePart sp = part.GetComponent<StructurePart>();
+            bool tagged = sp != null && GameInfo.TryGetEntity(sp, out Entity e) && GameInfo.EM.HasComponent<Kinematic>(e);
+            CoopPlugin.Log.LogInfo($"Desync check {mRejectLines}/{kMaxRejectLines}: a friend is moving piece #{id}, which is {(fixedHere ? "fixed in place" : "a different size")} here "
+                + $"(their mass {t.Mass:0}, ours {rb.mass:0}; our body \"{rb.name}\" has {rb.transform.childCount} parts, kinematic tag {(tagged ? "yes" : "no")}).");
         }
     }
 }

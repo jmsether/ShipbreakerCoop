@@ -75,6 +75,15 @@ namespace ShipbreakerCoop
         private float mNextActivateTry;
         private bool mRepairTools = true;
 
+        // Client: the host's salvage progress, which is what the goals bar at the top of the screen shows.
+        private SyncRails.SalvageTotals mHostSalvage = SyncRails.SalvageTotals.None;
+        private SyncRails.SalvageTotals mAppliedSalvage = SyncRails.SalvageTotals.None;
+        private bool mSalvageSynced;
+        private bool mGoalMarkersShown;
+        private float mNextGoalMarkerTry;
+        private static AccessTools.FieldRef<SalvageIndicatorController, bool> sUseTiers;
+        private static bool sGoalMarkersFailed;
+
         // Client: what we changed, so it can be put back
         private PlayerProfile mProfile;
         private HashSet<UpgradeAsset> mOriginalUpgrades;
@@ -98,6 +107,9 @@ namespace ShipbreakerCoop
         public static bool ClientActive => CareerRules.Active;
 
         public string HostMoneyText { get; private set; } = string.Empty;
+
+        /// <summary>Client: the host is sending its salvage totals, so this PC must not count salvage progress itself.</summary>
+        public bool HostSalvageKnown => mHostSalvage.Known;
 
         public string Status
         {
@@ -131,6 +143,9 @@ namespace ShipbreakerCoop
             mHostWallet.Clear();
             HostMoneyText = string.Empty;
             mStateVersion++;
+            mHostSalvage = SyncRails.SalvageTotals.None;
+            mAppliedSalvage = SyncRails.SalvageTotals.None;
+            mSalvageSynced = false;
         }
 
         // ================================================================== host
@@ -239,8 +254,38 @@ namespace ShipbreakerCoop
                 sig.Append(e.Guid).Append('=').Append(Mathf.Round(e.Value)).Append(';');
             }
             w.WriteStr(main ?? string.Empty);
+
+            // The ship's salvage progress, for friends' goals bar. It goes last so that a friend on an older
+            // build, who stops reading after the fields above, is not affected.
+            SyncRails.SalvageTotals salvage = HostSalvageTotals();
+            salvage.Write(w);
+            sig.Append('|').Append(Mathf.Round(salvage.Total)).Append('/').Append(Mathf.Round(salvage.Salvaged)).Append('/').Append(Mathf.Round(salvage.Destroyed));
             signature = sig.ToString();
             return mW.ToArray();
+        }
+
+        /// <summary>Host: salvage progress of the ship in the bay, or None while there is none.</summary>
+        private static SyncRails.SalvageTotals HostSalvageTotals()
+        {
+            try
+            {
+                if (!GameInfo.HasWorld || !NetRegistry.Active || ModuleService.Instance == null)
+                {
+                    return SyncRails.SalvageTotals.None;
+                }
+                Entity manifest = ModuleService.Instance.CurrentManifest;
+                EntityManager em = GameInfo.EM;
+                if (manifest == Entity.Null || !em.Exists(manifest) || !em.HasComponent<ShipCurrentSalvageProgress>(manifest))
+                {
+                    return SyncRails.SalvageTotals.None;
+                }
+                ShipCurrentSalvageProgress p = em.GetComponentData<ShipCurrentSalvageProgress>(manifest);
+                return SyncRails.SalvageTotals.Clamp(p.TotalCreditValue, p.CurrentSalvagedCreditValue, p.CurrentDestroyedCreditValue);
+            }
+            catch (Exception)
+            {
+                return SyncRails.SalvageTotals.None;
+            }
         }
 
         public void HostOnSpend(Peer peer, BinaryReader r)
@@ -371,6 +416,7 @@ namespace ShipbreakerCoop
                 wallet.Add(new WalletEntry { Guid = r.ReadStr(), Name = r.ReadStr(), Value = r.ReadSingle(), Spent = r.ReadSingle() });
             }
             string main = r.ReadStr();
+            mHostSalvage = SyncRails.SalvageTotals.TryRead(r); // None from a host on an older build
 
             bool upgradesChanged = !SameList(upgrades, mHostUpgrades);
             mHostCareer = career;
@@ -427,8 +473,104 @@ namespace ShipbreakerCoop
             return true;
         }
 
+        /// <summary>
+        /// Client: make the goals bar show the host's salvage progress. The game only counts what this PC's own
+        /// furnace, processor and barge take in, and the host's deposits arrive here as plain "piece removed"
+        /// messages, so left alone the bar shows a partial, timing-dependent count. While the host sends its
+        /// totals they are the only source: the game's own counting is switched off (see Patches) and the
+        /// host's numbers are written into the ship's progress, then the bar is told to redraw.
+        /// </summary>
+        private void ApplyHostSalvage()
+        {
+            if (!CoopManager.ClientSynced)
+            {
+                if (mSalvageSynced)
+                {
+                    mHostSalvage = SyncRails.SalvageTotals.None; // those were for the ship we just left
+                }
+                mSalvageSynced = false;
+                mAppliedSalvage = SyncRails.SalvageTotals.None;
+                return;
+            }
+            mSalvageSynced = true;
+            if (!mHostSalvage.Known || mHostSalvage.SameAs(mAppliedSalvage) || !GameInfo.HasWorld || ModuleService.Instance == null)
+            {
+                return;
+            }
+            Entity manifest = ModuleService.Instance.CurrentManifest;
+            EntityManager em = GameInfo.EM;
+            if (manifest == Entity.Null || !em.Exists(manifest) || !em.HasComponent<ShipCurrentSalvageProgress>(manifest))
+            {
+                return;
+            }
+            em.SetComponentData(manifest, new ShipCurrentSalvageProgress
+            {
+                TotalCreditValue = mHostSalvage.Total,
+                CurrentSalvagedCreditValue = mHostSalvage.Salvaged,
+                CurrentDestroyedCreditValue = mHostSalvage.Destroyed
+            });
+            mAppliedSalvage = mHostSalvage;
+            Main.EventSystem.Post(TotalSalvageValueCalculatedEvent.GetEvent(mHostSalvage.Total, 0f)); // the bar's own "redraw from the ship" signal
+            SyncStats.Add("goalsBarUpdates");
+        }
+
+        /// <summary>
+        /// Client: the goals bar decides "no milestone markers" when the friend's own Free Play ship loads and never
+        /// looks again. While Career rules are on and the host's ship is here, switch them on and have the bar
+        /// rebuild itself; afterwards switch them off the same way.
+        /// </summary>
+        private void SyncGoalMarkers()
+        {
+            bool show = CareerRules.Active && CoopManager.ClientSynced;
+            if (show == mGoalMarkersShown || sGoalMarkersFailed || Time.unscaledTime < mNextGoalMarkerTry)
+            {
+                return;
+            }
+            try
+            {
+                if (sUseTiers == null)
+                {
+                    sUseTiers = AccessTools.FieldRefAccess<SalvageIndicatorController, bool>("mUseTiers");
+                }
+                ShipPreview preview = ModuleService.Instance != null ? ModuleService.Instance.CurrentShipPreview : null;
+                int bars = 0;
+                // The switch is set on every bar, shown or not; only bars that are on screen are rebuilt (a hidden one
+                // has not been set up by the game yet and rebuilds itself when it first appears).
+                foreach (UnityEngine.Object o in UnityEngine.Object.FindObjectsOfType(typeof(SalvageIndicatorController), true))
+                {
+                    var bar = o as SalvageIndicatorController;
+                    if (bar == null || (bar.CurrentIndicatorMode != SalvageIndicatorController.IndicatorMode.ClaimedShip
+                        && bar.CurrentIndicatorMode != SalvageIndicatorController.IndicatorMode.ClaimedShipPreview))
+                    {
+                        continue;
+                    }
+                    sUseTiers(bar) = show;
+                    if (preview != null && bar.isActiveAndEnabled)
+                    {
+                        bar.ConfigureForShipPreview(preview);
+                        bars++;
+                    }
+                }
+                if (show && bars == 0)
+                {
+                    mNextGoalMarkerTry = Time.unscaledTime + 2f; // the bar is not on screen yet
+                    return;
+                }
+                mGoalMarkersShown = show;
+                mAppliedSalvage = SyncRails.SalvageTotals.None; // the rebuild reset the bar; draw the host's numbers again
+                CoopPlugin.Log.LogInfo($"Goals bar: milestone markers {(show ? "on" : "off")} ({bars} bar(s) rebuilt).");
+            }
+            catch (Exception ex)
+            {
+                sGoalMarkersFailed = true;
+                CoopPlugin.Log.LogWarning("Goals bar: couldn't switch the milestone markers (this is reported once): " + ex.Message);
+            }
+        }
+
         public void ClientTick()
         {
+            ApplyHostSalvage();
+            SyncGoalMarkers();
             bool want = WantClientRules(out PlayerProfile profile);
             if (want && !CareerRules.Active && Time.unscaledTime >= mNextActivateTry)
             {
@@ -541,6 +683,8 @@ namespace ShipbreakerCoop
                 return;
             }
             CareerRules.Active = false;
+            mNextGoalMarkerTry = 0f;
+            SyncGoalMarkers(); // Career-only markers off again, now rather than at the next tick (there may be none)
             PlayerProfile profile = PlayerProfileService.Instance?.Profile;
             if (profile != null && profile == mProfile && profile.PlayerProfileType == PlayerProfileType.FreeMode)
             {
@@ -858,6 +1002,7 @@ namespace ShipbreakerCoop
             "BBI.Unity.Game.DurabilitySystem",
             "BBI.Unity.Game.ForceVolume",
             "BBI.Unity.Game.Player",
+            "BBI.Unity.Game.SalvageIndicatorController", // the goals bar: milestone markers are a Career-only display
         };
 
         private static FieldInfo sLevelSessionType;

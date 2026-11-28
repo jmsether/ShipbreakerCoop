@@ -14,6 +14,8 @@
   <ItemGroup>
     <!-- Compiled straight from the mod's sources, so the tests exercise the shipped code. Only files with no Unity, BepInEx or Steam references belong here. -->
     <Compile Include="../../src/Net/NetStats.cs" Link="Core/NetStats.cs" />
+    <Compile Include="../../src/Net/ReplyTimer.cs" Link="Core/ReplyTimer.cs" />
+    <Compile Include="../../src/World/SyncRails.cs" Link="Core/SyncRails.cs" />
   </ItemGroup>
 
 </Project>

@@ -20,6 +20,7 @@ namespace ShipbreakerCoop
         private static int sFrames;
         private static bool sInSession;
         private static bool sTrafficReportFailed;
+        private static bool sFeedbackReportFailed;
 
         public static void Add(string key, int n = 1)
         {
@@ -51,11 +52,12 @@ namespace ShipbreakerCoop
                 return;
             }
             sNextReport = now + 30f;
+            var sb = new StringBuilder();
             if (sCounts.Count > 0)
             {
                 var keys = new List<string>(sCounts.Keys);
                 keys.Sort();
-                var sb = new StringBuilder("Sync stats (30s): ");
+                sb.Append("Sync stats (30s): ");
                 foreach (string k in keys)
                 {
                     sb.Append(k).Append('=').Append(sCounts[k]).Append("  ");
@@ -63,9 +65,41 @@ namespace ShipbreakerCoop
                 CoopPlugin.Log.LogInfo(sb.ToString());
                 sCounts.Clear();
             }
+            ReportFeedback(sb);
             ReportTraffic(now - sWindowStart);
             sWindowStart = now;
             sFrames = 0;
+        }
+
+        /// <summary>
+        /// On a friend's PC: the "Feedback" line (how long the host took to show our own cuts and melts), and a copy
+        /// of this period's summary to the host so its log holds both sides. Never disturbs the session.
+        /// </summary>
+        private static void ReportFeedback(StringBuilder summary)
+        {
+            try
+            {
+                CoopManager mgr = CoopManager.Instance;
+                if (mgr == null || !mgr.IsClient)
+                {
+                    return;
+                }
+                string feedback = mgr.Events.DescribeFeedback();
+                if (feedback.Length > 0)
+                {
+                    CoopPlugin.Log.LogInfo("Feedback (30s): " + feedback);
+                    summary.Append(summary.Length > 0 ? "| " : string.Empty).Append("Feedback: ").Append(feedback);
+                }
+                mgr.SendStatsToHost(summary.ToString());
+            }
+            catch (Exception ex)
+            {
+                if (!sFeedbackReportFailed)
+                {
+                    sFeedbackReportFailed = true;
+                    CoopPlugin.Log.LogWarning("Feedback stats could not be written (this is reported once): " + ex.Message);
+                }
+            }
         }
 
         /// <summary>The "Net stats" line. A failure here is reported once and never disturbs the session.</summary>

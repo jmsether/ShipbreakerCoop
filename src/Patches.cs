@@ -50,10 +50,16 @@ namespace ShipbreakerCoop
             Count(Patch(h, typeof(GrapplingHook), "OnThrowPressed", prefix: nameof(ThrowPrefix), postfix: nameof(ThrowPostfix)));
             Count(Patch(h, typeof(GrapplingHook), "OnRangedThrowPressed", postfix: nameof(RangedThrowPostfix)));
 
+            // Body contact on clients: briefly own a piece the player's own body bumped into.
+            Count(Patch(h, typeof(PlayerMotion), "OnCollisionEnter", postfix: nameof(PlayerContactPostfix)));
+
             // Shared career: friends' spending and deaths go to the host; Free Play's special rules switch off.
             Count(Patch(h, typeof(PlayerProfileService), "OnCurrencyChanged", prefix: nameof(CurrencyChangedPrefix)));
             Count(Patch(h, typeof(GameSession), "OnPlayerDeath", postfix: nameof(PlayerDeathPostfix)));
             Count(Patch(h, typeof(Player), "OnRespawned", postfix: nameof(RespawnedPostfix)));
+            // Goals bar on clients: the ship's salvage progress comes from the host, so the game's own counting is off.
+            Count(Patch(h, typeof(SalvageableSystem), "UpdateCurrentShipSalvagedValue", prefix: nameof(LocalSalvageProgressPrefix)));
+            Count(Patch(h, typeof(SalvageableSystem), "UpdateCurrentShipDestroyedValue", prefix: nameof(LocalSalvageProgressPrefix)));
             int ruleMethods = CareerSync.ApplyPatches(h);
             CoopPlugin.Log.LogInfo($"Career rules for friends: {ruleMethods} game methods prepared.");
 
@@ -314,6 +320,21 @@ namespace ShipbreakerCoop
             }
         }
 
+        private static void PlayerContactPostfix(PlayerMotion __instance, Collision collision)
+        {
+            try
+            {
+                if (CoopManager.ClientSynced && __instance != null && collision != null && collision.rigidbody != null)
+                {
+                    CoopManager.Instance.Poses.OnPlayerContact(collision.rigidbody, __instance.GetComponent<Rigidbody>());
+                }
+            }
+            catch (Exception ex)
+            {
+                CoopPlugin.Log.LogError("PlayerContactPostfix: " + ex);
+            }
+        }
+
         // ---------------------------------------------------------------- interactions
 
         private static bool SkipWhileReplayingPrefix()
@@ -349,6 +370,28 @@ namespace ShipbreakerCoop
             catch (Exception ex)
             {
                 CoopPlugin.Log.LogError("CurrencyChangedPrefix: " + ex);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// On a friend's PC the host's totals are the ship's salvage progress. Letting the game add what this PC's
+        /// own furnace or explosions processed would make two writers of one number, and the goals bar would drift.
+        /// With a host on an older build (no totals) the game counts as it always did.
+        /// </summary>
+        private static bool LocalSalvageProgressPrefix()
+        {
+            try
+            {
+                if (CoopManager.ClientSynced && CoopManager.Instance.Career.HostSalvageKnown)
+                {
+                    SyncStats.Add("goalsBarLocalSkipped");
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                CoopPlugin.Log.LogError("LocalSalvageProgressPrefix: " + ex);
             }
             return true;
         }

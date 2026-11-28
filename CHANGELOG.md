@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.5 (fork)
+
+Fixes from the first two-player session with the fork. None of them changes how 0.5.5 talks to 0.5.4.1 or 0.5.4 (same protocol), but each fix only works where both players have it, so update everyone.
+
+- Fixed, for friends: a piece you bumped with your own body, or carried in your hands, snapped back to where it had been, often straight into you. It is now yours while you touch or hold it, the same as a grappled piece. Pieces too heavy for you to move, and pieces the host is already moving, stay the host's.
+- Fixed, for friends: a piece you had grappled or tethered for more than two seconds could jump back to where you picked it up the moment you let go.
+- Fixed, for friends: a cut that melts a part instead of slicing it (cut points and small parts hit with the cutter, anything melted with the stinger, burnt-out parts) showed nothing until the part vanished seconds later. The host now says when the melt starts, and it glows and fades for everyone as it does for the host.
+- Fixed, for friends: the salvage goals bar at the top only counted what your own PC's furnace happened to process. It now shows the host's numbers, and during the host's Career shift it shows the milestone markers too.
+- New in the host's log, for tracking down the remaining desyncs: a friend's "Sync stats" line is copied in every 30 seconds ("From <name> ..."), so one log shows both sides; "Feedback" says how long the host took to show a friend's cuts and melts; "Desync check" lines name pieces a friend is moving that are fixed or joined differently for the host; counters say what the game did with each of a friend's cuts.
+- Not fixed yet: a piece that is loose for one player and still attached for the other. The new log lines are there to find out which of several causes it is.
+
 ## 0.5.4.1 (fork)
 
 - Built from the 0.5.4 source. Connects with 0.5.2, 0.5.3 and 0.5.4 (same protocol), and nothing changes in how the game plays.

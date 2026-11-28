@@ -2,9 +2,9 @@
 
 A co-op multiplayer mod for **Hardspace: Shipbreaker** (Steam). One player hosts their bay, friends join through Steam, and everyone takes apart the same ship together.
 
-> **This is a fork** of [ScoutMaester/ShipbreakerCoop](https://github.com/ScoutMaester/ShipbreakerCoop) that works on lower bandwidth and better stability. Its builds are under this repository's Releases. So far it is the original 0.5.4 plus traffic measurements in the log (see [CHANGELOG.md](CHANGELOG.md)); other players show as simple figures because the astronaut model is not public.
+> **This is a fork** of [ScoutMaester/ShipbreakerCoop](https://github.com/ScoutMaester/ShipbreakerCoop) that works on lower bandwidth and better stability. Its builds are under this repository's Releases. So far it is the original 0.5.4 plus fixes for friends (rubber-banding pieces, late-showing melts, the salvage goals bar) and extra measurements in the log (see [CHANGELOG.md](CHANGELOG.md)); other players show as simple figures because the astronaut model is not public.
 
-**Status:** experimental. Current version: **0.5.4.1**. Everyone in a session needs the same mod version and game version.
+**Status:** experimental. Current version: **0.5.5**. Everyone in a session needs the same mod version and game version.
 
 **Download:** see [Releases](https://github.com/ScoutMaester/ShipbreakerCoop/releases).
 
@@ -92,7 +92,7 @@ pwsh ./build.ps1 -GameDir "D:\SteamLibrary\steamapps\common\Hardspace Shipbreake
 powershell -ExecutionPolicy Bypass -File tools\release.ps1
 ```
 
-**Tests:** the parts of the mod that don't need the game (`src/Net/NetStats.cs` so far) are tested without it:
+**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer and the sync rules in `src/World/SyncRails.cs`) are tested without it:
 
 ```powershell
 dotnet run -c Release --project tests/CoreTests

@@ -39,14 +39,21 @@ namespace ShipbreakerCoop
         DejointRequest = 36, // C->H  same layout as Dejoint
         GroupQuery = 38,    // C->H  ushort count, [uint netId]: "these are attached differently here; which parts make them up for you?"
         GroupState = 39,    // H->C  ushort count, [uint netId, byte flags, ushort memberCount, [uint memberId]]
+        Effect = 42,        // H->C  byte kind (0 melt, 1 dissolve), byte vaporizationType, bool wholeGroup, ushort count, [uint netId]:
+                            //       "this has started on exactly these parts and ends with them gone" (added in 0.5.5; older builds ignore it)
 
         // Shared career (host in a Career shift)
-        CareerState = 50,   // H->C  bool career, ushort n, [uint upgradeKey], ushort m, [string guid, string name, float value, float spent], string mainGuid
+        CareerState = 50,   // H->C  bool career, ushort n, [uint upgradeKey], ushort m, [string guid, string name, float value, float spent], string mainGuid,
+                            //       then (since 0.5.5; older builds stop reading before it) float total, float salvaged, float destroyed: the ship's
+                            //       salvage progress in credits, all -1 while the host has no ship
         CareerSpend = 51,   // C->H  string currencyGuid, float amount, string detail
         CareerDeath = 52,   // C->H  (a friend died: add a clone fee to the host's shift)
 
         // Switches, door panels, airlock controls
         Interact = 60,      // any   uint netId, uint nameHash, byte ordinal, byte n, [byte breakerOutcome] (C->H, then H->other clients)
+
+        // Diagnostics
+        Stats = 43,         // C->H  string: the friend's "Sync stats" line, so the host's log holds both sides (added in 0.5.5; older builds ignore it)
 
         // Physics
         Poses = 40,         // unreliable; H->C (authoritative) or C->H (owned bodies)

@@ -673,7 +673,8 @@ namespace ShipbreakerCoop
             foreach (KeyValuePair<Rigidbody, float> kv in mContacts)
             {
                 Rigidbody rb = kv.Key;
-                bool touching = any && rb != null && now - kv.Value <= kTouchMax && reach.Contains(rb.ClosestPointOnBounds(reach.center));
+                // (the time limit is for touch alone: a piece that is also held stays in the list however long)
+                bool touching = any && rb != null && (mHeld.Contains(rb) || now - kv.Value <= kTouchMax) && reach.Contains(rb.ClosestPointOnBounds(reach.center));
                 (touching ? mStillTouching : mNoLongerTouching).Add(rb);
             }
             foreach (Rigidbody rb in mNoLongerTouching)
@@ -682,7 +683,12 @@ namespace ShipbreakerCoop
             }
             foreach (Rigidbody rb in mStillTouching)
             {
-                if (Own(rb, kContactClaim) && !mHeld.Contains(rb) && !mTouchSince.ContainsKey(rb))
+                bool held = mHeld.Contains(rb);
+                if (held)
+                {
+                    mContacts[rb] = now; // so that letting go while still leaning on it starts a full touch period
+                }
+                if (Own(rb, kContactClaim) && !held && !mTouchSince.ContainsKey(rb))
                 {
                     mTouchSince[rb] = now; // it was held and is now only touched: say so, so the host may keep it
                 }
@@ -844,8 +850,9 @@ namespace ShipbreakerCoop
                 int key = rb.GetInstanceID();
                 if (mMgr.IsClient && mOwnedUntil.ContainsKey(rb))
                 {
-                    if (!mTouchSince.TryGetValue(rb, out float touchedAt) || t.Time - touchedAt <= kTouchGrace)
+                    if (!mTouchSince.TryGetValue(rb, out float touchedAt) || t.Time - touchedAt <= kTouchGrace || !SameSize(rb, t))
                     {
+                        // (the last: a record about a differently-sized body on the host is not about this body)
                         // We are driving this one, and what the host said about it is out of date by definition.
                         // Keeping it was a bug: once the hold ended, a stored "at rest" target pulled the piece back,
                         // or teleported it to where it was picked up if the hold had lasted over 2 seconds.
@@ -901,22 +908,18 @@ namespace ShipbreakerCoop
                 }
                 return true;
             }
-            if (t.Mass > 0f && rb.mass > 0f)
+            if (!SameSize(rb, t))
             {
-                float ratio = rb.mass / t.Mass;
-                if (ratio > 2.5f || ratio < 0.4f)
+                SyncStats.Add("poseMassMismatch");
+                if (mMgr.IsClient)
                 {
-                    SyncStats.Add("poseMassMismatch");
-                    if (mMgr.IsClient)
-                    {
-                        mMgr.Groups.Report(id, false, t.Rest || t.Keyframe);
-                    }
-                    else
-                    {
-                        LogRejected(id, rb, part, t, false);
-                    }
-                    return t.Rest;
+                    mMgr.Groups.Report(id, false, t.Rest || t.Keyframe);
                 }
+                else
+                {
+                    LogRejected(id, rb, part, t, false);
+                }
+                return t.Rest;
             }
             float lead = t.Rest ? 0f : Mathf.Min(age, kMaxLead);
             Vector3 partPos = t.Pos + t.Vel * lead;
@@ -989,6 +992,20 @@ namespace ShipbreakerCoop
             rb.velocity = t.Vel + err * kPosGain;
             rb.angularVelocity = t.AngVel + axis * (angle * Mathf.Deg2Rad * kRotGain);
             return false;
+        }
+
+        /// <summary>
+        /// Is the sender's body roughly the size of ours? A very different mass means the pieces are joined
+        /// differently on the two machines, so the record is about another body. No mass on either side counts as the same.
+        /// </summary>
+        private static bool SameSize(Rigidbody rb, Target t)
+        {
+            if (!(t.Mass > 0f) || !(rb.mass > 0f))
+            {
+                return true;
+            }
+            float ratio = rb.mass / t.Mass;
+            return ratio <= 2.5f && ratio >= 0.4f;
         }
 
         /// <summary>

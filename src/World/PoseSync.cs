@@ -35,6 +35,9 @@ namespace ShipbreakerCoop
         private const float kContactClaim = 1f;    // a body the player's own body touched stays theirs this long after the last touch
         private const float kContactMargin = 0.15f; // "still touching" = within this distance of the player's bounds
         private const int kMaxContacts = 8;
+        private const float kTouchGrace = 0.5f;    // host records for a touched body this long after the touch began mean the host kept it
+        private const float kTouchCooldown = 2f;   // after giving a touched body back, it is not taken by touch again for this long
+        private const float kTouchMax = 4f;        // a touch keeps a body at most this long after the last actual collision
         private const int kMaxRejectLines = 40;    // "Desync check" log lines per session
 
         private sealed class Target
@@ -80,6 +83,7 @@ namespace ShipbreakerCoop
         private readonly List<uint> mRemoveTargets = new List<uint>();
         private readonly List<Record> mRecords = new List<Record>(256);
         private readonly List<Record> mRestRecords = new List<Record>(64);
+        private readonly List<Record> mRelay = new List<Record>(32);
 
         // Host
         private readonly List<Rigidbody> mSleepers = new List<Rigidbody>(512);
@@ -103,9 +107,11 @@ namespace ShipbreakerCoop
         private TetherController mTethers;
         private GrabController mGrab;
         private float mNextFind;
-        private readonly HashSet<Rigidbody> mContacts = new HashSet<Rigidbody>();
-        private readonly HashSet<Rigidbody> mTouchOnly = new HashSet<Rigidbody>(); // owned through contact, not held
+        private readonly Dictionary<Rigidbody, float> mContacts = new Dictionary<Rigidbody, float>();    // touched bodies -> time of the last collision
+        private readonly Dictionary<Rigidbody, float> mTouchSince = new Dictionary<Rigidbody, float>();  // owned through touch only -> since when
+        private readonly Dictionary<Rigidbody, float> mNoTouchUntil = new Dictionary<Rigidbody, float>(); // given back to the host -> not by touch before
         private readonly List<Rigidbody> mStillTouching = new List<Rigidbody>(kMaxContacts);
+        private readonly List<Rigidbody> mNoLongerTouching = new List<Rigidbody>(kMaxContacts);
         private Rigidbody mPlayerBody;
         private Collider[] mPlayerColliders;
         private float mNextContactCheck;
@@ -125,7 +131,8 @@ namespace ShipbreakerCoop
             mOwnedUntil.Clear();
             mReleased.Clear();
             mContacts.Clear();
-            mTouchOnly.Clear();
+            mTouchSince.Clear();
+            mNoTouchUntil.Clear();
             mHeld.Clear();
             mPlayerBody = null;
             mPlayerColliders = null;
@@ -436,7 +443,7 @@ namespace ShipbreakerCoop
                 foreach (Rigidbody rb in mReleased)
                 {
                     mOwnedUntil.Remove(rb);
-                    bool touchOnly = mTouchOnly.Remove(rb);
+                    bool touchOnly = mTouchSince.Remove(rb);
                     if (rb != null && TryRep(rb, out Rep rep))
                     {
                         mRestRecords.Add(MakeRecord(rb, rep, (byte)(kFlagRelease | (touchOnly ? kFlagTouch : 0))));
@@ -456,7 +463,7 @@ namespace ShipbreakerCoop
                 {
                     if (kv.Key != null && TryRep(kv.Key, out Rep rep))
                     {
-                        mRecords.Add(MakeRecord(kv.Key, rep, mTouchOnly.Contains(kv.Key) ? kFlagTouch : (byte)0));
+                        mRecords.Add(MakeRecord(kv.Key, rep, mTouchSince.ContainsKey(kv.Key) ? kFlagTouch : (byte)0));
                     }
                 }
                 foreach (byte[] packet in Pack(mRecords, Msg.Poses))
@@ -472,7 +479,7 @@ namespace ShipbreakerCoop
         {
             if (Own(rb, seconds))
             {
-                mTouchOnly.Remove(rb); // a deliberate hold outranks a touch
+                mTouchSince.Remove(rb); // a deliberate hold outranks a touch
             }
         }
 
@@ -572,8 +579,14 @@ namespace ShipbreakerCoop
             {
                 return;
             }
+            float now = Time.unscaledTime;
             if (!mOwnedUntil.ContainsKey(body))
             {
+                if (mNoTouchUntil.TryGetValue(body, out float notBefore) && now < notBefore)
+                {
+                    SyncStats.Add("contactAfterYield"); // the host just showed it is keeping this one
+                    return;
+                }
                 if (mGrab == null)
                 {
                     SyncStats.Add("contactNoMassRule");
@@ -588,12 +601,12 @@ namespace ShipbreakerCoop
                     return;
                 }
                 SyncStats.Add("contactClaims");
-                mTouchOnly.Add(body);
+                mTouchSince[body] = now;
             }
             Own(body, kContactClaim);
-            if (mContacts.Count < kMaxContacts)
+            if (mContacts.Count < kMaxContacts || mContacts.ContainsKey(body))
             {
-                mContacts.Add(body);
+                mContacts[body] = now;
             }
             if (mPlayerBody != player)
             {
@@ -621,8 +634,10 @@ namespace ShipbreakerCoop
 
         /// <summary>
         /// Client: the game only reports the start of a touch, so a long shove needs this: every 0.1 s, each body the
-        /// player touched (at most a handful) stays ours while its bounds still reach the player's bounds plus a small
-        /// margin; the others drop out and are released as usual.
+        /// player touched (at most a handful) stays ours while the box around it still reaches the player's own
+        /// bounds plus a small margin, for at most a few seconds after the last actual collision. The others drop
+        /// out and are released as usual. The box test is generous for long or bent pieces; the time limit and the
+        /// rule that a touched body goes back to a host that keeps reporting it (FixedTick) bound what that costs.
         /// </summary>
         private void RefreshContacts(float now)
         {
@@ -632,10 +647,11 @@ namespace ShipbreakerCoop
             }
             mNextContactCheck = now + 0.1f;
             mStillTouching.Clear();
+            mNoLongerTouching.Clear();
+            bool any = false;
+            Bounds reach = default(Bounds);
             if (mPlayerBody != null && mPlayerColliders != null)
             {
-                bool any = false;
-                Bounds reach = default(Bounds);
                 foreach (Collider c in mPlayerColliders)
                 {
                     if (c == null || !c.enabled || c.isTrigger)
@@ -652,23 +668,24 @@ namespace ShipbreakerCoop
                         any = true;
                     }
                 }
-                if (any)
-                {
-                    reach.Expand(2f * kContactMargin);
-                    foreach (Rigidbody rb in mContacts)
-                    {
-                        if (rb != null && reach.Contains(rb.ClosestPointOnBounds(reach.center)))
-                        {
-                            mStillTouching.Add(rb);
-                        }
-                    }
-                }
+                reach.Expand(2f * kContactMargin); // the margin on every side
             }
-            mContacts.Clear();
+            foreach (KeyValuePair<Rigidbody, float> kv in mContacts)
+            {
+                Rigidbody rb = kv.Key;
+                bool touching = any && rb != null && now - kv.Value <= kTouchMax && reach.Contains(rb.ClosestPointOnBounds(reach.center));
+                (touching ? mStillTouching : mNoLongerTouching).Add(rb);
+            }
+            foreach (Rigidbody rb in mNoLongerTouching)
+            {
+                mContacts.Remove(rb);
+            }
             foreach (Rigidbody rb in mStillTouching)
             {
-                mContacts.Add(rb);
-                Own(rb, kContactClaim);
+                if (Own(rb, kContactClaim) && !mHeld.Contains(rb) && !mTouchSince.ContainsKey(rb))
+                {
+                    mTouchSince[rb] = now; // it was held and is now only touched: say so, so the host may keep it
+                }
             }
             if (mStillTouching.Count > 0)
             {
@@ -695,6 +712,8 @@ namespace ShipbreakerCoop
             r.ReadSingle(); // sender time (unused for now)
             int n = r.ReadUInt16();
             float now = Time.unscaledTime;
+            bool refused = false;
+            mRelay.Clear();
             for (int i = 0; i < n; i++)
             {
                 uint id = r.ReadUInt32();
@@ -711,9 +730,10 @@ namespace ShipbreakerCoop
                     {
                         // The friend only brushed against a piece this player is holding. Taking it would steer it
                         // out of our hands, so the record is dropped: we keep simulating and streaming the piece,
-                        // and the friend's copy returns to ours when their touch ends. A deliberate grapple, tether
-                        // or carry by the friend still takes it, as before.
+                        // and the friend's game gives it back when it sees we still report it. A deliberate grapple,
+                        // tether or carry by the friend still takes it, as before.
                         SyncStats.Add("touchClaimRefused");
+                        refused = true;
                         continue;
                     }
                     if (rb != null)
@@ -749,8 +769,12 @@ namespace ShipbreakerCoop
                 t.Time = now;
                 t.Rest = (flags & kFlagRest) != 0;
                 t.Keyframe = (flags & kFlagKeyframe) != 0;
+                if (mMgr.IsHost)
+                {
+                    mRelay.Add(new Record { Id = id, Flags = flags, Mass = mass, Pos = pos, Rot = rot, Vel = vel, AngVel = ang });
+                }
             }
-            if (mMgr.IsHost)
+            if (mMgr.IsHost && !refused)
             {
                 // Relay a client's owned bodies to everyone else as-is.
                 var copy = new byte[length];
@@ -760,6 +784,14 @@ namespace ShipbreakerCoop
                     copy[0] = (byte)Msg.PoseRest;
                 }
                 mMgr.BroadcastWorld(copy, rest, from);
+            }
+            else if (mMgr.IsHost)
+            {
+                // Something in this packet was refused: the other clients get only the records we accepted.
+                foreach (byte[] packet in Pack(mRelay, rest ? Msg.PoseRest : Msg.Poses))
+                {
+                    mMgr.BroadcastWorld(packet, rest, from);
+                }
             }
         }
 
@@ -812,12 +844,28 @@ namespace ShipbreakerCoop
                 int key = rb.GetInstanceID();
                 if (mMgr.IsClient && mOwnedUntil.ContainsKey(rb))
                 {
-                    // We are driving this one, and what the host said about it is out of date by definition.
-                    // Keeping it was a bug: once the hold ended, a stored "at rest" target pulled the piece back,
-                    // or teleported it to where it was picked up if the hold had lasted over 2 seconds.
-                    mRemoveTargets.Add(kv.Key);
-                    SyncStats.Add("ownedTargetDropped");
-                    continue;
+                    if (!mTouchSince.TryGetValue(rb, out float touchedAt) || t.Time - touchedAt <= kTouchGrace)
+                    {
+                        // We are driving this one, and what the host said about it is out of date by definition.
+                        // Keeping it was a bug: once the hold ended, a stored "at rest" target pulled the piece back,
+                        // or teleported it to where it was picked up if the hold had lasted over 2 seconds.
+                        mRemoveTargets.Add(kv.Key);
+                        SyncStats.Add("ownedTargetDropped");
+                        continue;
+                    }
+                    // Ours only because we touched it, and the host is still reporting it well after the touch
+                    // began. A host that accepts a claim stops reporting the body, so it did not: its own player is
+                    // holding the piece, or someone else is. Give it back and follow the host again. No release
+                    // record goes out, because the host never took our poses and must not be steered to them now.
+                    mOwnedUntil.Remove(rb);
+                    mTouchSince.Remove(rb);
+                    mContacts.Remove(rb);
+                    if (mNoTouchUntil.Count >= 32)
+                    {
+                        mNoTouchUntil.Clear();
+                    }
+                    mNoTouchUntil[rb] = now + kTouchCooldown;
+                    SyncStats.Add("touchYielded");
                 }
                 if (!mAppliedThisStep.Add(key))
                 {

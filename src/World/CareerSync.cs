@@ -83,6 +83,7 @@ namespace ShipbreakerCoop
         private float mNextGoalMarkerTry;
         private static AccessTools.FieldRef<SalvageIndicatorController, bool> sUseTiers;
         private static AccessTools.FieldRef<SalvageIndicatorController, List<TierIndicatorController>> sTierMarkers;
+        private static AccessTools.FieldRef<SalvageIndicatorController, bool> sBarConfigured;
         private static bool sGoalMarkersFailed;
 
         // Client: what we changed, so it can be put back
@@ -537,11 +538,15 @@ namespace ShipbreakerCoop
                 {
                     sTierMarkers = AccessTools.FieldRefAccess<SalvageIndicatorController, List<TierIndicatorController>>("m_TierIndicators");
                 }
+                if (sBarConfigured == null)
+                {
+                    sBarConfigured = AccessTools.FieldRefAccess<SalvageIndicatorController, bool>("mbIsConfigured");
+                }
                 ShipPreview preview = ModuleService.Instance != null ? ModuleService.Instance.CurrentShipPreview : null;
                 int bars = 0;
-                // The switch is set on every bar, shown or not, so the game's own rebuild at the next ship follows it.
-                // Only bars on screen are rebuilt now; the pause screen's bar therefore gets its markers from the
-                // next ship on (rebuilding a bar the game has not set up yet is not safe).
+                // The switch is set on every bar. A bar is rebuilt if the game has set it up before, on screen or not
+                // (the pause screen's bar, once opened): the game rebuilds exactly those itself whenever a ship
+                // spawns. A bar it has never set up is left alone and builds itself, with the switch, when first shown.
                 foreach (UnityEngine.Object o in UnityEngine.Object.FindObjectsOfType(typeof(SalvageIndicatorController), true))
                 {
                     var bar = o as SalvageIndicatorController;
@@ -551,7 +556,7 @@ namespace ShipbreakerCoop
                         continue;
                     }
                     sUseTiers(bar) = show;
-                    if (preview != null && bar.isActiveAndEnabled)
+                    if (preview != null && sBarConfigured(bar))
                     {
                         // The game hides markers it stops using but never un-hides one it uses again, so a bar that
                         // ever went without markers (any Free Play ship) would stay bare. Un-hide them all; the

@@ -4,7 +4,7 @@
 
 Fixes from the first two-player session with the fork. None of them changes how 0.5.5 talks to 0.5.4.1 or 0.5.4 (same protocol), but each fix only works where both players have it, so update everyone.
 
-- Fixed, for friends: a piece you bumped with your own body, or carried in your hands, snapped back to where it had been, often straight into you. It is now yours while you touch or hold it, the same as a grappled piece. Pieces too heavy for you to move, and pieces the host is already moving, stay the host's.
+- Fixed, for friends: a piece you bumped with your own body, or carried in your hands, snapped back to where it had been, often straight into you. It is now yours while you touch or hold it, the same as a grappled piece. Pieces too heavy for you to move, and pieces the host is holding or already moving, stay the host's: brushing against something in the host's hands no longer tugs it away from them.
 - Fixed, for friends: a piece you had grappled or tethered for more than two seconds could jump back to where you picked it up the moment you let go.
 - Fixed, for friends: a cut that melts a part instead of slicing it (cut points and small parts hit with the cutter, anything melted with the stinger, burnt-out parts) showed nothing until the part vanished seconds later. The host now says when the melt starts, and it glows and fades for everyone as it does for the host.
 - Fixed, for friends: the salvage goals bar at the top only counted what your own PC's furnace happened to process. It now shows the host's numbers, and during the host's Career shift it shows the milestone markers too.

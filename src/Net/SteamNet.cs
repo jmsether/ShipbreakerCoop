@@ -201,7 +201,24 @@ namespace ShipbreakerCoop
                 return false;
             }
             EP2PSend type = reliable ? EP2PSend.k_EP2PSendReliable : EP2PSend.k_EP2PSendUnreliableNoDelay;
-            return SteamNetworking.SendP2PPacket(to, data, (uint)length, type, reliable ? Channels.Reliable : Channels.Unreliable);
+            bool sent = SteamNetworking.SendP2PPacket(to, data, (uint)length, type, reliable ? Channels.Reliable : Channels.Unreliable);
+            if (length > 0)
+            {
+                NetStats.Count(sent ? NetStats.Sent : NetStats.Refused, data[0], length);
+            }
+            return sent;
+        }
+
+        /// <summary>For the stats log: whether Steam relays traffic to this peer and how much Steam still has to send.</summary>
+        public string DescribeSession(CSteamID with)
+        {
+            if (!Initialized || !SteamNetworking.GetP2PSessionState(with, out P2PSessionState_t state))
+            {
+                return "no session";
+            }
+            return (state.m_bUsingRelay != 0 ? "relayed" : "direct")
+                + ", Steam queue " + state.m_nBytesQueuedForSend + " B in " + state.m_nPacketsQueuedForSend + " packets"
+                + (state.m_eP2PSessionError != 0 ? ", error " + state.m_eP2PSessionError : string.Empty);
         }
 
         public void CloseSession(CSteamID with)
@@ -239,6 +256,7 @@ namespace ShipbreakerCoop
                 {
                     continue;
                 }
+                NetStats.Count(NetStats.Received, mRecvBuffer[0], (int)read);
                 try
                 {
                     PacketReceived?.Invoke(from, mRecvBuffer, (int)read, channel);

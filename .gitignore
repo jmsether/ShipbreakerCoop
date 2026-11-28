@@ -1,5 +1,6 @@
 bin/
 obj/
+dist/
 *.dll
 *.pdb
 # The astronaut model may not be redistributed outside the built mod.

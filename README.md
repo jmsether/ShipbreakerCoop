@@ -2,7 +2,9 @@
 
 A co-op multiplayer mod for **Hardspace: Shipbreaker** (Steam). One player hosts their bay, friends join through Steam, and everyone takes apart the same ship together.
 
-**Status:** experimental. Current version: **0.5.4**. Everyone in a session needs the same mod version and game version.
+> **This is a fork** of [ScoutMaester/ShipbreakerCoop](https://github.com/ScoutMaester/ShipbreakerCoop) that works on lower bandwidth and better stability. Its builds are under this repository's Releases. So far it is the original 0.5.4 plus traffic measurements in the log (see [CHANGELOG.md](CHANGELOG.md)); other players show as simple figures because the astronaut model is not public.
+
+**Status:** experimental. Current version: **0.5.4.1**. Everyone in a session needs the same mod version and game version.
 
 **Download:** see [Releases](https://github.com/ScoutMaester/ShipbreakerCoop/releases).
 
@@ -83,6 +85,18 @@ pwsh ./build.ps1 -GameDir "D:\SteamLibrary\steamapps\common\Hardspace Shipbreake
 `build.ps1` compiles every `.cs` file under `src/` against the game's assemblies and BepInEx. The output goes to `bin/ShipbreakerCoop.dll` and the script prints its SHA-256. Builds are deterministic, so the same source and references always give the same file.
 
 **Player model:** release builds embed the player model from `assets/Avatar.bin`. That file is **not** in this repository, because the model's license only allows it to be distributed inside the built mod (see [assets/README.md](assets/README.md)). A build without it works the same, except that other players appear as simple built-in figures.
+
+**Player zip, without PowerShell 7:** `tools/release.ps1` builds the same DLL with the .NET SDK's C# compiler (Windows PowerShell 5.1 is enough) and packs the player zip into `dist/`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\release.ps1
+```
+
+**Tests:** the parts of the mod that don't need the game (`src/Net/NetStats.cs` so far) are tested without it:
+
+```powershell
+dotnet run -c Release --project tests/CoreTests
+```
 
 ### Source layout
 

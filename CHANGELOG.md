@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4.1 (fork)
+
+- Built from the 0.5.4 source. Connects with 0.5.2, 0.5.3 and 0.5.4 (same protocol), and nothing changes in how the game plays.
+- New, for measuring before the network code is changed: every 30 seconds in a session a "Net stats" line goes into the log. It shows bytes and packets per second for each kind of message, sent and received, the frame rate, whether Steam relays the connection, and how much is still waiting to be sent. The "Sync stats" line also counts how many pieces the host streams.
+- Other players appear as simple figures. The astronaut model can't be included in builds made from the public source.
+
 ## 0.5.4
 
 - Fixed: cut points a friend melted with the stinger often stayed on their screen, even though the piece was already loose for the host. A lookup of a destroyed part removed its record before the host had announced it.

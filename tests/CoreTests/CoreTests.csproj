@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the engine-free parts of the mod. They run without the game; see the "Tests" section of README.md. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>8.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>ShipbreakerCoop.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Compiled straight from the mod's sources, so the tests exercise the shipped code. Only files with no Unity, BepInEx or Steam references belong here. -->
+    <Compile Include="../../src/Net/NetStats.cs" Link="Core/NetStats.cs" />
+  </ItemGroup>
+
+</Project>

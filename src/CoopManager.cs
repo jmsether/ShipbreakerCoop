@@ -645,6 +645,21 @@ namespace ShipbreakerCoop
 
         public MsgWriter Writer => mW;
 
+        /// <summary>For the stats log: every connected peer's Steam session and what is still waiting in its outbox.</summary>
+        public string DescribePeers()
+        {
+            var sb = new System.Text.StringBuilder();
+            if (HostPeer != null)
+            {
+                sb.Append(" | host: ").Append(Net.DescribeSession(HostPeer.Id)).Append(", outbox ").Append(HostPeer.OutboxBytes).Append(" B");
+            }
+            foreach (Peer p in Peers)
+            {
+                sb.Append(" | player ").Append(p.Index + 1).Append(": ").Append(Net.DescribeSession(p.Id)).Append(", outbox ").Append(p.OutboxBytes).Append(" B");
+            }
+            return sb.ToString();
+        }
+
         // ------------------------------------------------------------------ receiving
 
         private void OnPacket(CSteamID from, byte[] buffer, int length, int channel)

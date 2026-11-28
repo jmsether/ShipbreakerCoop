@@ -349,6 +349,13 @@ namespace ShipbreakerCoop
                     mMgr.BroadcastWorld(packet, false);
                 }
             }
+            // Measurement only: sums per 30 s, so dividing by poseTicks gives the average per send.
+            SyncStats.Add("poseTicks");
+            SyncStats.Add("poseBodies", parents.Count);
+            SyncStats.Add("poseAwake", mRecords.Count);
+            SyncStats.Add("poseRests", mRestRecords.Count);
+            SyncStats.Add("poseSleepers", mSleepers.Count);
+            SyncStats.Add("poseKeyframes", mKeyRecords.Count);
             if (mRecords.Count > 0)
             {
                 foreach (byte[] packet in Pack(mRecords, Msg.Poses))

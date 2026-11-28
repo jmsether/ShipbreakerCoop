@@ -503,7 +503,8 @@ namespace ShipbreakerCoop
             }
             using (NativeArray<Entity> found = query.ToEntityArray(Allocator.TempJob))
             {
-                for (int i = 0; i < found.Length && i < 256; i++)
+                int sent = 0;
+                for (int i = 0; i < found.Length && sent < 32; i++) // every candidate is looked at; the rest go out next frame
                 {
                     Entity e = found[i];
                     if (mEffectSent.Contains(e) || (kind == kEffectMelt && !em.GetComponentData<VaporizationComponent>(e).IsDissolving))
@@ -512,6 +513,7 @@ namespace ShipbreakerCoop
                     }
                     mEffectSent.Add(e);
                     HostAnnounceEffect(em, e, kind);
+                    sent++;
                 }
             }
         }
@@ -689,9 +691,9 @@ namespace ShipbreakerCoop
                 return "cutReqSplitOrDropped";
             }
             EntityManager em = GameInfo.EM;
-            if (em.HasComponent<DissolvingComponent>(e))
+            if (em.HasComponent<DissolvableComponent>(e) || em.HasComponent<DissolvingComponent>(e))
             {
-                return "cutReqDissolve";
+                return "cutReqDissolve"; // the game never splits a dissolvable part; it dissolves it (or its group already is)
             }
             if (em.HasComponent<ExplodingComponent>(e) || em.HasComponent<GroupExplodingComponent>(e))
             {
@@ -1419,9 +1421,11 @@ namespace ShipbreakerCoop
                     return;
                 }
             }
-            else if (kind == kEffectDissolve && groupHere != Entity.Null)
+            else if (groupHere != Entity.Null)
             {
-                SyncStats.Add("effectGroupDiffers"); // a dissolve takes the part's group with it: the host has none, we do
+                // The host has this part on its own; here it is in a group. The game's ending would then also mark
+                // (melt) or remove (dissolve) the rest of our group, which the host keeps.
+                SyncStats.Add("effectGroupDiffers");
                 return;
             }
             bool started = kind == kEffectMelt

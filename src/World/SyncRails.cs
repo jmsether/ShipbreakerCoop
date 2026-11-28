@@ -59,11 +59,14 @@ namespace ShipbreakerCoop
             var open = new HashSet<uint>();
             for (int i = 0; i < named.Count; i++)
             {
-                if (named[i] == 0 || !open.Add(named[i]))
+                if (named[i] == 0)
                 {
                     return false;
                 }
+                open.Add(named[i]);
             }
+            // Each id here must cross a different named id off. The counts are equal, so a repeat on either side
+            // leaves one of these without a partner.
             for (int i = 0; i < here.Count; i++)
             {
                 if (!open.Remove(here[i]))

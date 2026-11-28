@@ -88,7 +88,9 @@ namespace ShipbreakerCoop
                 if (feedback.Length > 0)
                 {
                     CoopPlugin.Log.LogInfo("Feedback (30s): " + feedback);
-                    summary.Append(summary.Length > 0 ? "| " : string.Empty).Append("Feedback: ").Append(feedback);
+                    // First in the copy for the host: the copy is cut at about 1000 characters, and this is the part
+                    // only this PC can measure.
+                    summary.Insert(0, "Feedback: " + feedback + (summary.Length > 0 ? " | " : string.Empty));
                 }
                 mgr.SendStatsToHost(summary.ToString());
             }

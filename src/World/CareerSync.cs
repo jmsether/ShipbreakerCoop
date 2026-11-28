@@ -82,6 +82,7 @@ namespace ShipbreakerCoop
         private bool mGoalMarkersShown;
         private float mNextGoalMarkerTry;
         private static AccessTools.FieldRef<SalvageIndicatorController, bool> sUseTiers;
+        private static AccessTools.FieldRef<SalvageIndicatorController, List<TierIndicatorController>> sTierMarkers;
         private static bool sGoalMarkersFailed;
 
         // Client: what we changed, so it can be put back
@@ -532,10 +533,15 @@ namespace ShipbreakerCoop
                 {
                     sUseTiers = AccessTools.FieldRefAccess<SalvageIndicatorController, bool>("mUseTiers");
                 }
+                if (sTierMarkers == null)
+                {
+                    sTierMarkers = AccessTools.FieldRefAccess<SalvageIndicatorController, List<TierIndicatorController>>("m_TierIndicators");
+                }
                 ShipPreview preview = ModuleService.Instance != null ? ModuleService.Instance.CurrentShipPreview : null;
                 int bars = 0;
-                // The switch is set on every bar, shown or not; only bars that are on screen are rebuilt (a hidden one
-                // has not been set up by the game yet and rebuilds itself when it first appears).
+                // The switch is set on every bar, shown or not, so the game's own rebuild at the next ship follows it.
+                // Only bars on screen are rebuilt now; the pause screen's bar therefore gets its markers from the
+                // next ship on (rebuilding a bar the game has not set up yet is not safe).
                 foreach (UnityEngine.Object o in UnityEngine.Object.FindObjectsOfType(typeof(SalvageIndicatorController), true))
                 {
                     var bar = o as SalvageIndicatorController;
@@ -547,6 +553,20 @@ namespace ShipbreakerCoop
                     sUseTiers(bar) = show;
                     if (preview != null && bar.isActiveAndEnabled)
                     {
+                        // The game hides markers it stops using but never un-hides one it uses again, so a bar that
+                        // ever went without markers (any Free Play ship) would stay bare. Un-hide them all; the
+                        // rebuild hides the ones this ship does not need.
+                        List<TierIndicatorController> markers = sTierMarkers(bar);
+                        if (markers != null)
+                        {
+                            foreach (TierIndicatorController marker in markers)
+                            {
+                                if (marker != null)
+                                {
+                                    marker.gameObject.SetActive(true);
+                                }
+                            }
+                        }
                         bar.ConfigureForShipPreview(preview);
                         bars++;
                     }

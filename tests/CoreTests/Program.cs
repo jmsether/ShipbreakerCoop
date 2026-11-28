@@ -155,6 +155,8 @@ namespace ShipbreakerCoop.Tests
             Check(!SyncRails.SameIds(new uint[] { 1, 1, 2 }, new uint[] { 1, 2, 2 }), "repeated ids are malformed and never match");
             Check(!SyncRails.SameIds(new uint[] { 1, 1 }, new uint[] { 1, 1 }), "repeated ids never match, even when both lists agree");
             Check(!SyncRails.SameIds(new uint[] { 0, 5 }, new uint[] { 0, 5 }), "id 0 means 'no id' and never matches");
+            Check(!SyncRails.SameIds(new uint[] { 1, 2 }, new uint[] { 1, 1 }), "a repeated local id does not stand in for a missing one");
+            Check(!SyncRails.SameIds(new uint[] { 1, 2 }, new uint[] { 1, 0 }), "a local 0 never matches");
         }
 
         // ---------------------------------------------------------------- SyncRails: the host's salvage totals for the goals bar
@@ -202,6 +204,7 @@ namespace ShipbreakerCoop.Tests
             using (var r = new BinaryReader(new MemoryStream(new byte[] { 1, 2, 3, 4, 5 })))
             {
                 Check(!SyncRails.SalvageTotals.TryRead(r).Known, "a cut-off tail reads as 'not known'");
+                Check(r.BaseStream.Position == 0, "and is left unread (no half-read, no exception used as the check)");
             }
             using (var ms = new MemoryStream())
             {
@@ -214,6 +217,36 @@ namespace ShipbreakerCoop.Tests
                 using (var r = new BinaryReader(ms))
                 {
                     Check(written == 12 && !SyncRails.SalvageTotals.TryRead(r).Known, "'not known' is written as 12 bytes and reads back as 'not known'");
+                }
+            }
+            // Bytes that did not come from our own writer are clamped on the way in, like any other input.
+            using (var ms = new MemoryStream())
+            {
+                using (var w = new BinaryWriter(ms, Encoding.UTF8, true))
+                {
+                    w.Write(100f);
+                    w.Write(150f);
+                    w.Write(-3f);
+                }
+                ms.Position = 0;
+                using (var r = new BinaryReader(ms))
+                {
+                    SyncRails.SalvageTotals raw = SyncRails.SalvageTotals.TryRead(r);
+                    Check(raw.Known && raw.Total == 100f && raw.Salvaged == 100f && raw.Destroyed == 0f, "out-of-range values off the wire are clamped");
+                }
+            }
+            using (var ms = new MemoryStream())
+            {
+                using (var w = new BinaryWriter(ms, Encoding.UTF8, true))
+                {
+                    w.Write(float.NaN);
+                    w.Write(5f);
+                    w.Write(5f);
+                }
+                ms.Position = 0;
+                using (var r = new BinaryReader(ms))
+                {
+                    Check(!SyncRails.SalvageTotals.TryRead(r).Known, "a NaN total off the wire is 'not known'");
                 }
             }
             Check(SyncRails.SalvageTotals.Clamp(100f, 30f, 20f).SameAs(SyncRails.SalvageTotals.Clamp(100f, 30f, 20f)), "equal totals compare equal");
@@ -285,6 +318,22 @@ namespace ShipbreakerCoop.Tests
             small.Asked(1, 0.0); small.Asked(2, 0.0); small.Asked(3, 0.0); small.Asked(4, 0.0);
             small.Answered(1, "Split", 0.5);
             Same("Split 1 (avg 0.50 s, max 0.50 s), untracked 2", small.Flush(1), "questions over the capacity are counted as untracked");
+            Same("", small.Flush(2), "the untracked count is reported once");
+            Same("none 1", small.Flush(10.0), "a question exactly at the age limit counts as unanswered");
+
+            // A delay is never reported as more than a day, whatever the clock does.
+            var capped = new ReplyTimer();
+            capped.Asked(21, 0.0);
+            capped.Answered(21, "Split", 1e6);
+            Same("Split 1 (avg 86400.00 s, max 86400.00 s)", capped.Flush(1e6), "a delay is capped at one day");
+
+            // Reset also forgets what was counted but not yet reported.
+            var counted = new ReplyTimer(1, 10.0);
+            counted.Asked(1, 0.0);
+            counted.Asked(2, 0.0);     // over capacity: untracked
+            counted.Reset();
+            counted.Asked(3, 0.0);
+            Same("none 1", counted.Flush(20), "reset forgets untracked questions (only the new one is reported)");
 
             // Worst-case inputs: time running backwards or NaN gives a zero delay, never a negative or NaN one.
             t.Asked(8, 90.0);

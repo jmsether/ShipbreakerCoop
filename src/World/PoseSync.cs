@@ -21,6 +21,7 @@ namespace ShipbreakerCoop
         private const byte kFlagRest = 1;
         private const byte kFlagRelease = 2;
         private const byte kFlagKeyframe = 4;
+        private const byte kFlagTouch = 8;         // client -> host: owned only because the player's body touched it (older hosts ignore it)
         private const int kKeyframesPerSend = 20;
         private const int kRecordSize = 4 + 1 + 4 + 12 + 16 + 12 + 12;
         private const int kMaxPacket = 1150;
@@ -96,13 +97,15 @@ namespace ShipbreakerCoop
         private readonly Dictionary<Rigidbody, float> mOwnedUntil = new Dictionary<Rigidbody, float>();
         private readonly List<Rigidbody> mReleased = new List<Rigidbody>();
         private float mNextOwnedSend;
+        // Either role: what the local player is deliberately holding (grapple, tethers, hands).
+        private readonly List<Rigidbody> mHeld = new List<Rigidbody>(8);
         private GrapplingHook mHook;
         private TetherController mTethers;
         private GrabController mGrab;
         private float mNextFind;
         private readonly HashSet<Rigidbody> mContacts = new HashSet<Rigidbody>();
+        private readonly HashSet<Rigidbody> mTouchOnly = new HashSet<Rigidbody>(); // owned through contact, not held
         private readonly List<Rigidbody> mStillTouching = new List<Rigidbody>(kMaxContacts);
-        private readonly Collider[] mOverlap = new Collider[64];
         private Rigidbody mPlayerBody;
         private Collider[] mPlayerColliders;
         private float mNextContactCheck;
@@ -122,6 +125,8 @@ namespace ShipbreakerCoop
             mOwnedUntil.Clear();
             mReleased.Clear();
             mContacts.Clear();
+            mTouchOnly.Clear();
+            mHeld.Clear();
             mPlayerBody = null;
             mPlayerColliders = null;
             mRejectLogged.Clear();
@@ -293,6 +298,7 @@ namespace ShipbreakerCoop
                 return;
             }
             mNextSend = now + 1f / Mathf.Max(5f, CoopPlugin.PoseSendRate.Value);
+            CollectHeld(now); // for OnPoses: a friend's accidental touch must not take what this player is holding
             HierarchyProcessor hp = HierarchyProcessor.Instance;
             if (hp == null)
             {
@@ -409,50 +415,10 @@ namespace ShipbreakerCoop
         private void ClientTick()
         {
             float now = Time.unscaledTime;
-            if (now >= mNextFind)
+            CollectHeld(now);
+            foreach (Rigidbody held in mHeld)
             {
-                mNextFind = now + 2f;
-                if (mHook == null)
-                {
-                    mHook = UnityEngine.Object.FindObjectOfType<GrapplingHook>();
-                }
-                if (mTethers == null)
-                {
-                    mTethers = UnityEngine.Object.FindObjectOfType<TetherController>();
-                }
-                if (mGrab == null)
-                {
-                    mGrab = UnityEngine.Object.FindObjectOfType<GrabController>();
-                }
-            }
-            if (mHook != null && mHook.GrappledRigidbody != null)
-            {
-                Claim(mHook.GrappledRigidbody, 0.75f);
-            }
-            if (mTethers != null)
-            {
-                if (sActiveTethers == null)
-                {
-                    sActiveTethers = AccessTools.FieldRefAccess<TetherController, List<Tether>>("mActiveTethers");
-                }
-                List<Tether> tethers = sActiveTethers(mTethers);
-                if (tethers != null)
-                {
-                    foreach (Tether t in tethers)
-                    {
-                        if (t == null)
-                        {
-                            continue;
-                        }
-                        Claim(t.StartAnchor, 0.75f);
-                        Claim(t.EndAnchor, 0.75f);
-                    }
-                }
-            }
-            if (mGrab != null)
-            {
-                ClaimCarried(mGrab.LeftHand);
-                ClaimCarried(mGrab.RightHand);
+                Claim(held, 0.75f);
             }
             RefreshContacts(now);
 
@@ -470,9 +436,10 @@ namespace ShipbreakerCoop
                 foreach (Rigidbody rb in mReleased)
                 {
                     mOwnedUntil.Remove(rb);
+                    bool touchOnly = mTouchOnly.Remove(rb);
                     if (rb != null && TryRep(rb, out Rep rep))
                     {
-                        mRestRecords.Add(MakeRecord(rb, rep, kFlagRelease));
+                        mRestRecords.Add(MakeRecord(rb, rep, (byte)(kFlagRelease | (touchOnly ? kFlagTouch : 0))));
                     }
                 }
                 foreach (byte[] packet in Pack(mRestRecords, Msg.PoseRest))
@@ -489,7 +456,7 @@ namespace ShipbreakerCoop
                 {
                     if (kv.Key != null && TryRep(kv.Key, out Rep rep))
                     {
-                        mRecords.Add(MakeRecord(kv.Key, rep, 0));
+                        mRecords.Add(MakeRecord(kv.Key, rep, mTouchOnly.Contains(kv.Key) ? kFlagTouch : (byte)0));
                     }
                 }
                 foreach (byte[] packet in Pack(mRecords, Msg.Poses))
@@ -500,30 +467,96 @@ namespace ShipbreakerCoop
             }
         }
 
-        /// <summary>Client: take temporary authority over a body we are interacting with.</summary>
+        /// <summary>Client: take temporary authority over a body the player is deliberately holding or throwing.</summary>
         public void Claim(Rigidbody rb, float seconds)
         {
-            if (rb == null || rb.isKinematic || !CoopManager.ClientSynced)
+            if (Own(rb, seconds))
             {
-                return;
+                mTouchOnly.Remove(rb); // a deliberate hold outranks a touch
             }
-            if (!TryRep(rb, out _))
+        }
+
+        private bool Own(Rigidbody rb, float seconds)
+        {
+            if (rb == null || rb.isKinematic || !CoopManager.ClientSynced || !TryRep(rb, out _))
             {
-                return;
+                return false;
             }
             float until = Time.unscaledTime + seconds;
             if (!mOwnedUntil.TryGetValue(rb, out float cur) || cur < until)
             {
                 mOwnedUntil[rb] = until;
             }
+            return true;
         }
 
-        /// <summary>Client: a body carried in a hand is ours like a grappled one, if the player can move it at all.</summary>
-        private void ClaimCarried(HandGrab hand)
+        /// <summary>
+        /// Either role: the bodies the local player is deliberately holding right now: on the grapple, tethered, or
+        /// carried in a hand (only if the player can move it; holding on to something heavy moves the player).
+        /// A client claims these; a host uses the list to refuse a friend's accidental touch on them.
+        /// </summary>
+        private void CollectHeld(float now)
+        {
+            mHeld.Clear();
+            if (now >= mNextFind)
+            {
+                mNextFind = now + 2f;
+                if (mHook == null)
+                {
+                    mHook = UnityEngine.Object.FindObjectOfType<GrapplingHook>();
+                }
+                if (mTethers == null)
+                {
+                    mTethers = UnityEngine.Object.FindObjectOfType<TetherController>();
+                }
+                if (mGrab == null)
+                {
+                    mGrab = UnityEngine.Object.FindObjectOfType<GrabController>();
+                }
+            }
+            if (mHook != null)
+            {
+                AddHeld(mHook.GrappledRigidbody);
+            }
+            if (mTethers != null)
+            {
+                if (sActiveTethers == null)
+                {
+                    sActiveTethers = AccessTools.FieldRefAccess<TetherController, List<Tether>>("mActiveTethers");
+                }
+                List<Tether> tethers = sActiveTethers(mTethers);
+                if (tethers != null)
+                {
+                    foreach (Tether t in tethers)
+                    {
+                        if (t != null)
+                        {
+                            AddHeld(t.StartAnchor);
+                            AddHeld(t.EndAnchor);
+                        }
+                    }
+                }
+            }
+            if (mGrab != null)
+            {
+                AddCarried(mGrab.LeftHand);
+                AddCarried(mGrab.RightHand);
+            }
+        }
+
+        private void AddHeld(Rigidbody rb)
+        {
+            if (rb != null && !mHeld.Contains(rb))
+            {
+                mHeld.Add(rb);
+            }
+        }
+
+        private void AddCarried(HandGrab hand)
         {
             if (hand != null && hand.GrabMassRatio < 1f)
             {
-                Claim(hand.GrabbedRigidbody, 0.75f);
+                AddHeld(hand.GrabbedRigidbody);
             }
         }
 
@@ -555,8 +588,9 @@ namespace ShipbreakerCoop
                     return;
                 }
                 SyncStats.Add("contactClaims");
+                mTouchOnly.Add(body);
             }
-            Claim(body, kContactClaim);
+            Own(body, kContactClaim);
             if (mContacts.Count < kMaxContacts)
             {
                 mContacts.Add(body);
@@ -586,8 +620,9 @@ namespace ShipbreakerCoop
         }
 
         /// <summary>
-        /// Client: the game only reports the start of a touch, so a long shove needs this: every 0.1 s, bodies the
-        /// player touched and is still (nearly) touching stay ours; the others drop out and are released as usual.
+        /// Client: the game only reports the start of a touch, so a long shove needs this: every 0.1 s, each body the
+        /// player touched (at most a handful) stays ours while its bounds still reach the player's bounds plus a small
+        /// margin; the others drop out and are released as usual.
         /// </summary>
         private void RefreshContacts(float now)
         {
@@ -619,11 +654,10 @@ namespace ShipbreakerCoop
                 }
                 if (any)
                 {
-                    int n = Physics.OverlapBoxNonAlloc(reach.center, reach.extents + Vector3.one * kContactMargin, mOverlap, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
-                    for (int i = 0; i < n; i++)
+                    reach.Expand(2f * kContactMargin);
+                    foreach (Rigidbody rb in mContacts)
                     {
-                        Rigidbody rb = mOverlap[i] != null ? mOverlap[i].attachedRigidbody : null;
-                        if (rb != null && mContacts.Contains(rb) && !mStillTouching.Contains(rb))
+                        if (rb != null && reach.Contains(rb.ClosestPointOnBounds(reach.center)))
                         {
                             mStillTouching.Add(rb);
                         }
@@ -634,7 +668,7 @@ namespace ShipbreakerCoop
             foreach (Rigidbody rb in mStillTouching)
             {
                 mContacts.Add(rb);
-                Claim(rb, kContactClaim);
+                Own(rb, kContactClaim);
             }
             if (mStillTouching.Count > 0)
             {
@@ -673,6 +707,15 @@ namespace ShipbreakerCoop
                 if (mMgr.IsHost && NetRegistry.TryGetPart(id, out StructurePart part))
                 {
                     Rigidbody rb = GameInfo.BodyOf(part);
+                    if (rb != null && (flags & kFlagTouch) != 0 && mHeld.Contains(rb))
+                    {
+                        // The friend only brushed against a piece this player is holding. Taking it would steer it
+                        // out of our hands, so the record is dropped: we keep simulating and streaming the piece,
+                        // and the friend's copy returns to ours when their touch ends. A deliberate grapple, tether
+                        // or carry by the friend still takes it, as before.
+                        SyncStats.Add("touchClaimRefused");
+                        continue;
+                    }
                     if (rb != null)
                     {
                         int key = rb.GetInstanceID();

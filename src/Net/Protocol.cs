@@ -7,8 +7,9 @@ namespace ShipbreakerCoop
     internal enum Msg : byte
     {
         // Session
-        Hello = 1,          // C->H  int protocol, string build, string name
-        Welcome = 2,        // H->C  byte yourIndex, string hostName
+        Hello = 1,          // C->H  int protocol, string build, string name, then (0.5.7+) string modVersion
+        Welcome = 2,        // H->C  byte yourIndex, string hostName, then (0.5.7+) string modVersion
+                            //       modVersion only feeds the "versions differ" reminder (PeerVersion); older builds never read it
         Reject = 3,         // H->C  string reason
         PeerList = 4,       // H->C  byte count, [ulong steamId, byte index, string name]
         Bye = 5,            // any   (leaving)

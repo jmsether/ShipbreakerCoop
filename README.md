@@ -4,7 +4,7 @@ A co-op multiplayer mod for **Hardspace: Shipbreaker** (Steam). One player hosts
 
 > **This is a fork** of [ScoutMaester/ShipbreakerCoop](https://github.com/ScoutMaester/ShipbreakerCoop) that works on lower bandwidth and better stability. Its builds are under this repository's Releases. So far it is the original 0.5.4 plus fixes for friends (rubber-banding pieces, late-showing melts, the salvage goals bar), extra measurements in the log, and its own astronaut figure for other players (see [CHANGELOG.md](CHANGELOG.md)).
 
-**Status:** experimental. Current version: **0.5.6**. Everyone in a session needs the same mod version and game version.
+**Status:** experimental. Current version: **0.5.7**. Everyone in a session needs the same mod version and game version.
 
 **Download:** see this fork's [Releases](../../releases).
 
@@ -92,7 +92,7 @@ pwsh ./build.ps1 -GameDir "D:\SteamLibrary\steamapps\common\Hardspace Shipbreake
 powershell -ExecutionPolicy Bypass -File tools\release.ps1
 ```
 
-**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer, the sync rules in `src/World/SyncRails.cs` and the astronaut model file) are tested without it:
+**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer, the sync rules in `src/World/SyncRails.cs`, the mod-version reminder in `src/Net/PeerVersion.cs` and the astronaut model file) are tested without it:
 
 ```powershell
 dotnet run -c Release --project tests/CoreTests

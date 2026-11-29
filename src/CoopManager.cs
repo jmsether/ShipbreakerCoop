@@ -29,6 +29,7 @@ namespace ShipbreakerCoop
         public CSteamID Id;
         public byte Index;
         public string Name = "?";
+        public string ModVersion = PeerVersion.Unknown;
         public bool Handshaken;
         public float LastHeard;
         public bool Ready;
@@ -63,6 +64,9 @@ namespace ShipbreakerCoop
         public WorldState MyWorld { get; set; } = WorldState.NotReady;
         public string Status { get; private set; } = "Not connected";
 
+        /// <summary>Says which players here have a different mod version than ours; empty while all match.</summary>
+        public string VersionReminder { get; private set; } = string.Empty;
+
         public ShipSync Ship { get; private set; }
         public EventSync Events { get; private set; }
         public PoseSync Poses { get; private set; }
@@ -80,6 +84,8 @@ namespace ShipbreakerCoop
         private float mHelloTime;
         private float mLastHeardHost;
         private float mJoinStarted;
+        private float mNextVersionCheck;
+        private readonly List<KeyValuePair<string, string>> mVersions = new List<KeyValuePair<string, string>>(8);
 
         public bool IsConnected => Role == Role.Host ? Peers.Count > 0 : (Role == Role.Client && HostPeer != null && HostPeer.Handshaken);
         public bool IsHost => Role == Role.Host;
@@ -240,9 +246,47 @@ namespace ShipbreakerCoop
             }
         }
 
+        /// <summary>
+        /// Rebuilt from the players who are here now (the friends for a host, the host for a friend), so the reminder
+        /// goes away, at most a second late, when the player it names leaves or comes back with our version.
+        /// </summary>
+        private void RefreshVersionReminder()
+        {
+            mVersions.Clear();
+            if (Role == Role.Host)
+            {
+                foreach (Peer p in Peers)
+                {
+                    mVersions.Add(new KeyValuePair<string, string>(p.Name, p.ModVersion));
+                }
+            }
+            else if (Role == Role.Client && HostPeer != null && HostPeer.Handshaken)
+            {
+                mVersions.Add(new KeyValuePair<string, string>(HostPeer.Name, HostPeer.ModVersion));
+            }
+            VersionReminder = PeerVersion.Reminder(CoopPlugin.Version, mVersions);
+        }
+
+        /// <summary>A player's join message just told us their mod version: note it in the log and say so if it is not ours.</summary>
+        private void OnPeerVersion(Peer peer)
+        {
+            CoopPlugin.Log.LogInfo($"Mod versions: {SyncRails.LogText(peer.Name, 40)} has {PeerVersion.Describe(peer.ModVersion)}, this PC has {CoopPlugin.Version}.");
+            RefreshVersionReminder();
+            string reminder = PeerVersion.Reminder(CoopPlugin.Version, new[] { new KeyValuePair<string, string>(peer.Name, peer.ModVersion) });
+            if (reminder.Length > 0)
+            {
+                Notify(reminder);
+            }
+        }
+
         private void TickSession()
         {
             float now = Time.unscaledTime;
+            if (now >= mNextVersionCheck)
+            {
+                mNextVersionCheck = now + 1f; // players come and go on several paths; once a second covers them all
+                RefreshVersionReminder();
+            }
             if (Role == Role.Host)
             {
                 Status = $"Hosting - {Peers.Count + 1} player(s)";
@@ -445,6 +489,7 @@ namespace ShipbreakerCoop
             w.Write(CoopPlugin.ProtocolVersion);
             w.WriteStr(Application.version);
             w.WriteStr(Net.MyName);
+            w.WriteStr(CoopPlugin.Version);
             byte[] data = mW.ToArray();
             Net.Send(HostPeer.Id, data, data.Length, true);
             mHelloSent = true;
@@ -885,6 +930,7 @@ namespace ShipbreakerCoop
             int protocol = r.ReadInt32();
             string build = r.ReadStr();
             string name = r.ReadStr();
+            string modVersion = PeerVersion.TryRead(r);
             if (peer.Handshaken)
             {
                 return;
@@ -912,6 +958,7 @@ namespace ShipbreakerCoop
                 return;
             }
             peer.Name = string.IsNullOrEmpty(name) ? Net.NameOf(peer.Id) : name;
+            peer.ModVersion = modVersion;
             peer.Index = NextFreeIndex();
             peer.Handshaken = true;
             peer.LastHeard = Time.unscaledTime;
@@ -921,9 +968,11 @@ namespace ShipbreakerCoop
             var w = mW.Begin(Msg.Welcome);
             w.Write(peer.Index);
             w.WriteStr(Net.MyName);
+            w.WriteStr(CoopPlugin.Version);
             SendReliable(peer, mW.ToArray());
             BroadcastPeerList();
             Notify(peer.Name + " joined.");
+            OnPeerVersion(peer);
         }
 
         private byte NextFreeIndex()
@@ -971,11 +1020,13 @@ namespace ShipbreakerCoop
         {
             MyIndex = r.ReadByte();
             string hostName = r.ReadStr();
+            HostPeer.ModVersion = PeerVersion.TryRead(r);
             HostPeer.Handshaken = true;
             HostPeer.Name = hostName;
             mNames[0] = hostName;
             mNames[MyIndex] = Net.MyName;
             Notify("Connected to " + hostName + ".");
+            OnPeerVersion(HostPeer);
             Ship.ClientOnConnected();
         }
 

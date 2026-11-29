@@ -19,6 +19,9 @@ namespace ShipbreakerCoop
         private GUIStyle mHud;
         private GUIStyle mToast;
         private GUIStyle mSmall;
+        private GUIStyle mWarning;
+        private readonly GUIContent mToastText = new GUIContent();
+        private const string kVersionHud = "Mod versions differ - details in the co-op window";
 
         public CoopWindow(CoopManager mgr)
         {
@@ -99,6 +102,8 @@ namespace ShipbreakerCoop
             mToast.padding = new RectOffset(10, 10, 6, 6);
             mSmall = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = true };
             mSmall.normal.textColor = new Color(0.8f, 0.8f, 0.8f);
+            mWarning = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Bold, wordWrap = true };
+            mWarning.normal.textColor = new Color(1f, 0.85f, 0.2f);
         }
 
         public void Draw()
@@ -124,6 +129,10 @@ namespace ShipbreakerCoop
                 text += "     Host's account - " + mMgr.Career.HostMoneyText;
             }
             GUI.Label(new Rect(12f, 8f, 900f, 22f), text, mHud);
+            if (mMgr.VersionReminder.Length > 0)
+            {
+                GUI.Label(new Rect(12f, 28f, 900f, 22f), kVersionHud, mHud); // toasts fade; this stays while it is true, and the window says who
+            }
         }
 
         private void DrawToasts()
@@ -136,9 +145,11 @@ namespace ShipbreakerCoop
                 float alpha = Mathf.Clamp01(8f - age);
                 Color prev = GUI.color;
                 GUI.color = new Color(1f, 1f, 1f, alpha);
-                GUI.Box(new Rect(Screen.width - 430f, y, 410f, 34f), toasts[i].Value, mToast);
+                mToastText.text = toasts[i].Value;
+                float height = Mathf.Max(34f, mToast.CalcHeight(mToastText, 410f)); // a long notice wraps; the box grows with it
+                GUI.Box(new Rect(Screen.width - 430f, y, 410f, height), mToastText, mToast);
                 GUI.color = prev;
-                y += 38f;
+                y += height + 4f;
             }
         }
 
@@ -146,6 +157,10 @@ namespace ShipbreakerCoop
         {
             SteamNet net = mMgr.Net;
             GUILayout.Label("Status: " + mMgr.Status);
+            if (mMgr.VersionReminder.Length > 0)
+            {
+                GUILayout.Label(mMgr.VersionReminder, mWarning);
+            }
             GUILayout.Space(4f);
 
             if (!net.Initialized)

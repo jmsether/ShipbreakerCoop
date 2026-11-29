@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -35,8 +36,117 @@ namespace ShipbreakerCoop.Tests
             ReplyTimerTests();
             LogTextTests();
             AvatarTests();
+            PeerVersionTests();
             Console.WriteLine(sFailed == 0 ? "ALL OK (" + sChecks + " checks)" : sFailed + " of " + sChecks + " checks FAILED");
             return sFailed;
+        }
+
+        private static KeyValuePair<string, string> Player(string name, string version)
+        {
+            return new KeyValuePair<string, string>(name, version);
+        }
+
+        /// <summary>Writes a string the way the mod's messages carry one: a 16-bit length, then UTF-8.</summary>
+        private static void WriteStr(BinaryWriter w, string s)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s);
+            w.Write((ushort)bytes.Length);
+            w.Write(bytes);
+        }
+
+        private static string ReadStr(BinaryReader r)
+        {
+            return Encoding.UTF8.GetString(r.ReadBytes(r.ReadUInt16()));
+        }
+
+        private static string ReadVersion(params byte[] tail)
+        {
+            using (var r = new BinaryReader(new MemoryStream(tail)))
+            {
+                return PeerVersion.TryRead(r);
+            }
+        }
+
+        /// <summary>The mod version at the end of the join messages, and the reminder when two players' versions differ.</summary>
+        private static void PeerVersionTests()
+        {
+            // A version is digits and dots. Anything else counts as unknown, which is "" and never an error.
+            Same("0.5.7", PeerVersion.Clean("0.5.7"), "a plain version is kept");
+            Same("0.5.4.1", PeerVersion.Clean("  0.5.4.1 "), "spaces around a version are dropped");
+            Same("", PeerVersion.Clean(null), "no version is unknown");
+            Same("", PeerVersion.Clean(""), "an empty version is unknown");
+            Same("", PeerVersion.Clean("..."), "dots alone are not a version");
+            Same("", PeerVersion.Clean("0.5.7-beta"), "letters make a version unknown");
+            Same("", PeerVersion.Clean("0.5\n7"), "a line break makes a version unknown");
+            Same("", PeerVersion.Clean("０.５"), "digits from other scripts are not accepted");
+            Same("", PeerVersion.Clean("1.2.3.4.5.6.7.8.9.10.11"), "an over-long version is unknown");
+            Same("", PeerVersion.Clean("123456789012345678901"), "twenty-one characters are one too many");
+            Same("12345678901234567890", PeerVersion.Clean("12345678901234567890"), "twenty characters still fit");
+
+            // On the wire it is the last field of Hello and Welcome: a 16-bit length, then the text.
+            Same("0.5.7", ReadVersion(5, 0, (byte)'0', (byte)'.', (byte)'5', (byte)'.', (byte)'7'), "a version is read from its bytes");
+            Same("", ReadVersion(), "a message from 0.5.6 or older has no version: unknown");
+            Same("", ReadVersion(5), "half a length is unknown");
+            Same("", ReadVersion(0, 0), "an empty version field is unknown");
+            Same("", ReadVersion(200, 0, (byte)'0', (byte)'.', (byte)'5'), "a length that runs past the message is unknown");
+            Same("", ReadVersion(3, 0, 0xFF, 0xFE, 0xFD), "bytes that are not text are unknown");
+            Same("", ReadVersion(255, 255), "the largest length with nothing behind it is unknown");
+            Same("", ReadVersion(9, 0, (byte)'0', (byte)'.', (byte)'5'), "a short length that still runs past the message is unknown, not the part that is there");
+            Same("", PeerVersion.TryRead(null), "no message at all is unknown, not an error");
+            var closed = new BinaryReader(new MemoryStream(new byte[] { 5, 0, 48, 46, 53, 46, 55 }));
+            closed.Dispose();
+            Same("", PeerVersion.TryRead(closed), "a message that can no longer be read is unknown, not an error");
+
+            // The layout of a Hello with the version added as its last field (the test writes it itself; the mod's
+            // own writer is not engine-free): a reader of the first three fields is unaffected, a newer one reads the fourth.
+            var ms = new MemoryStream();
+            using (var w = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                w.Write(6);
+                WriteStr(w, "1.3.0");
+                WriteStr(w, "Bob");
+                WriteStr(w, "0.5.7");
+            }
+            using (var r = new BinaryReader(new MemoryStream(ms.ToArray())))
+            {
+                Check(r.ReadInt32() == 6 && ReadStr(r) == "1.3.0" && ReadStr(r) == "Bob", "a field added at the end leaves the first three readable as before");
+                Same("0.5.7", PeerVersion.TryRead(r), "the version is read right after the first three fields");
+            }
+            using (var r = new BinaryReader(new MemoryStream(ms.ToArray(), 0, (int)ms.Length - 7)))
+            {
+                Check(r.ReadInt32() == 6 && ReadStr(r) == "1.3.0" && ReadStr(r) == "Bob", "the same message without the last field reads the same way");
+                Same("", PeerVersion.TryRead(r), "and its missing version is unknown");
+            }
+
+            // The reminder only says that versions differ and what to do. It never says who is behind:
+            // after a release is withdrawn, the newer build is the one to replace.
+            Same("", PeerVersion.Reminder("0.5.7", new KeyValuePair<string, string>[0]), "alone, there is nothing to remind of");
+            Same("", PeerVersion.Reminder("0.5.7", null), "no player list at all is nothing to remind of");
+            Same("", PeerVersion.Reminder("0.5.7", new[] { Player("Bob", "0.5.7"), Player("Ann", "0.5.7") }), "equal versions need no reminder");
+            Same("", PeerVersion.Reminder(" 0.5.7", new[] { Player("Bob", "0.5.7 ") }), "spaces around a version do not make it differ");
+            Same("Mod versions differ: you have 0.5.7, Bob has 0.5.8. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player("Bob", "0.5.8") }), "a newer friend is named with both versions");
+            Same("Mod versions differ: you have 0.5.7, Bob has 0.5.5. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player("Bob", "0.5.5") }), "an older friend reads the same way");
+            Same("Mod versions differ: you have 0.5.7, Bob has 0.5.6 or older. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player("Bob", "") }), "a friend whose build sends no version is 0.5.6 or older");
+            Same("Mod versions differ: you have 0.5.7, Bob has 0.5.6 or older. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player("Bob", "not a version") }), "a damaged version reads as unknown, not as an error");
+            Same("Mod versions differ: you have 0.5.7, Bob has 0.5.5, Cy has 0.5.6 or older. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player("Ann", "0.5.7"), Player("Bob", "0.5.5"), Player("Cy", null) }), "only the players who differ are named");
+            Same("Mod versions differ: you have 0.5.7, a player has 0.5.5. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player(null, "0.5.5") }), "a player without a name is still counted");
+            Same("Mod versions differ: you have 0.5.7, " + new string('x', 32) + " has 0.5.5. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player(new string('x', 500), "0.5.5") }), "a very long name is cut to 32 characters");
+            Same("Mod versions differ: you have 0.5.7, Bob Lee has 0.5.5. Install the latest version on every PC.",
+                PeerVersion.Reminder("0.5.7", new[] { Player("Bob\r\nLee", "0.5.5") }), "line breaks in a name become one space");
+            string start = "Mod versions differ: you have 0.5.7, ", end = " has 0.5.5. Install the latest version on every PC.";
+            Same(start + new string('x', 31) + end, PeerVersion.Reminder("0.5.7", new[] { Player(new string('x', 31) + "\U0001F680", "0.5.5") }),
+                "a name is never cut through the middle of a two-part character");
+            Same(start + new string('x', 31) + end, PeerVersion.Reminder("0.5.7", new[] { Player(new string('x', 31) + " yz", "0.5.5") }),
+                "a name cut at a space does not end in that space or run past 32 characters");
+            Same(start + "Bob" + end, PeerVersion.Reminder("0.5.7", new[] { Player("  \tBob  ", "0.5.5") }), "spaces and tabs around a name are dropped");
+            Same(start + "a player" + end, PeerVersion.Reminder("0.5.7", new[] { Player("  \t ", "0.5.5") }), "a name of nothing but spaces counts as no name");
         }
 
         private static bool Throws(Action action)

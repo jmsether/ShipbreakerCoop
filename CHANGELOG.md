@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7 (fork)
+
+- New: a reminder when players in a session have different mod versions. A notice appears when a player joins. After that, for as long as it is true, a short line stays under the co-op status at the top of the screen and the F7 window says who has which version ("0.5.6 or older" for builds from before this one, which don't say). It only needs 0.5.7 on the PC that shows it, and it never stops anyone from joining.
+- On-screen notices that are longer than one line are now shown in full, not cut off.
+- The host's log now says which mod version each friend joined with; a friend's log says the host's.
+- Works with 0.5.5 and 0.5.6 (same protocol); nothing else changed.
+
 ## 0.5.6 (fork)
 
 - New: other players appear as an astronaut again, not as the simple figures this fork's builds showed so far. White suit, dark visor, a backpack with thrusters and a hand tool; the helmet stripe, shoulders, arm and leg bands, knee pads and backpack panel are in each player's colour. It is the fork's own model, made by a script in the source. The F7 window can still switch back to the simple figures.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6 (fork)
+
+- New: other players appear as an astronaut again, not as the simple figures this fork's builds showed so far. White suit, dark visor, a backpack with thrusters and a hand tool; the helmet stripe, shoulders, arm and leg bands, knee pads and backpack panel are in each player's colour. It is the fork's own model, made by a script in the source. The F7 window can still switch back to the simple figures.
+- Nothing else changed: the game plays as in 0.5.5, and 0.5.6 can connect to it. A player sees the new figures as soon as their own game has 0.5.6, so update everyone as usual.
+
 ## 0.5.5 (fork)
 
 Fixes from the first two-player session with the fork. None of them changes how 0.5.5 talks to 0.5.4.1 or 0.5.4 (same protocol), but each fix only works where both players have it, so update everyone.
@@ -15,7 +20,7 @@ Fixes from the first two-player session with the fork. None of them changes how 
 
 - Built from the 0.5.4 source. Connects with 0.5.2, 0.5.3 and 0.5.4 (same protocol), and nothing changes in how the game plays.
 - New, for measuring before the network code is changed: every 30 seconds in a session a "Net stats" line goes into the log. It shows bytes and packets per second for each kind of message, sent and received, the frame rate, whether Steam relays the connection, and how much is still waiting to be sent. The "Sync stats" line also counts how many pieces the host streams.
-- Other players appear as simple figures. The astronaut model can't be included in builds made from the public source.
+- Other players appear as simple figures. The original astronaut model can't be included in builds made from the public source. (0.5.6 brings an astronaut back.)
 
 ## 0.5.4
 

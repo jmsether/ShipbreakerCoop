@@ -1,0 +1,2 @@
+# The packed astronaut model: never convert line endings in it.
+assets/*.bin binary

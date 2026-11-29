@@ -7,7 +7,7 @@
     It compiles against the game's own assemblies and BepInEx 5, which are not included in this
     repository: you need Hardspace: Shipbreaker installed, with BepInEx 5.4.23.5 (x64) in the game folder.
 
-    If assets/Avatar.bin exists it is embedded as the player model (release builds). Without it the mod
+    If assets/Avatar.bin exists it is embedded as the player model. Without it the mod
     shows other players as simple built-in figures; everything else is the same.
 
 .EXAMPLE

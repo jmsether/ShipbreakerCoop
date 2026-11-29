@@ -1,8 +1,17 @@
 # assets
 
-Release builds embed the player astronaut model from a file `Avatar.bin` placed here.
-That file is not in this repository: the model ("Low-Poly Astronaut" by levermanteam,
-TurboSquid 3D Model License) may only be distributed inside the built mod.
+`Avatar.bin` is the astronaut that stands in for other players. It is this fork's own model:
+`tools/avatar/make_avatar.py` builds it from scratch in Blender (it reads no model file), so it is
+covered by the repository's license like the rest of the source. Both build scripts embed it in the mod.
 
-Without it, `build.ps1` builds a mod that works the same, except that other players are
-shown as simple built-in figures instead of the astronaut.
+To rebuild it after changing the script (written for Blender 5.3):
+
+```powershell
+blender -b --factory-startup --python-exit-code 1 --python tools/avatar/make_avatar.py -- --out assets/Avatar.bin --preview bin/avatar-preview
+```
+
+`--preview` also renders `avatar.png`, a sheet of four views to judge the shape by. The tests
+(`dotnet run -c Release --project tests/CoreTests`) read the file the way the mod does and check its
+size, orientation and material slots.
+
+The original mod's releases embed a different, licensed model. It is not in this fork or its builds.

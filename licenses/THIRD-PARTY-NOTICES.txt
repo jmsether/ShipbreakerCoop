@@ -10,6 +10,5 @@ Unity Doorstop (winhttp.dll) LGPL 2.1           https://github.com/NeighTools/Un
                              Source code for Unity Doorstop is available at the link above.
 
 Astronaut model:
-"Low-Poly Astronaut" by levermanteam, https://www.turbosquid.com/FullPreview/1882865
-Used under the TurboSquid 3D Model License. The model is embedded in ShipbreakerCoop.dll
-in a packed form. It is not licensed for any other use and may not be extracted.
+Not third-party. It was made for this fork of the mod; the script that generates it
+(tools/avatar/make_avatar.py) is in the fork's source code, under the mod's own MIT License.

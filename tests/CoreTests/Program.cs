@@ -34,8 +34,188 @@ namespace ShipbreakerCoop.Tests
             SalvageTotalsTests();
             ReplyTimerTests();
             LogTextTests();
+            AvatarTests();
             Console.WriteLine(sFailed == 0 ? "ALL OK (" + sChecks + " checks)" : sFailed + " of " + sChecks + " checks FAILED");
             return sFailed;
+        }
+
+        private static bool Throws(Action action)
+        {
+            try
+            {
+                action();
+                return false;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// The astronaut model (assets/Avatar.bin, made by tools/avatar/make_avatar.py), read the way the mod reads
+        /// it. Avatar space: origin = the player's eyes, +X = their right, +Y = up, +Z = where they look, metres.
+        /// </summary>
+        private static void AvatarTests()
+        {
+            // Bad data is refused with an exception; the mod then draws the simple figure.
+            Check(Throws(() => AvatarData.Decode(null)), "no model data is refused");
+            Check(Throws(() => AvatarData.Decode(new byte[0])), "empty model data is refused");
+            Check(Throws(() => AvatarData.Decode(Encoding.ASCII.GetBytes("XXXX\u0010\0\0\0junkjunk"))), "model data without the format mark is refused");
+            Check(Throws(() => AvatarData.Decode(Encoding.ASCII.GetBytes("SCA1\0\0\0\0junkjunk"))), "model data that claims to be empty is refused");
+            Check(Throws(() => AvatarData.Decode(Encoding.ASCII.GetBytes("SCA1\u0010\0\0\0junkjunk"))), "model data that does not unpack is refused");
+
+            byte[] blob = null;
+            using (Stream s = typeof(Program).Assembly.GetManifestResourceStream(AvatarData.ResourceName))
+            {
+                if (s != null)
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        s.CopyTo(ms);
+                        blob = ms.ToArray();
+                    }
+                }
+            }
+            Check(blob != null, "the astronaut model is built into the test program under the mod's resource name");
+            if (blob == null)
+            {
+                return;
+            }
+            var half = new byte[blob.Length / 2];
+            Array.Copy(blob, half, half.Length);
+            Check(Throws(() => AvatarData.Decode(half)), "a model cut off halfway is refused");
+
+            AvatarData d = AvatarData.Decode(blob);
+            Check(d.Triangles.Length == 6, "the model has the six material slots the mod colours (" + d.Triangles.Length + ")");
+            if (d.Triangles.Length != 6)
+            {
+                return;
+            }
+            string[] slotNames = { "visor", "visor ring", "suit", "accent", "cuffs", "hoses" };
+            for (int s = 0; s < 6; s++)
+            {
+                Check(d.Triangles[s].Length >= 3, "the " + slotNames[s] + " slot is not empty");
+            }
+
+            // Unity draws a triangle from the side where its corners run clockwise, which is the side
+            // cross(b - a, c - a) points to. Each triangle must face the way its normals point (a mirrored export
+            // fails that), and together they must enclose a positive volume (an export with triangles and normals
+            // both turned inside out passes the first check and fails this one).
+            float[] p = d.Positions;
+            int facingAway = 0;
+            double volume = 0;
+            var area = new double[6];
+            float[] top = new float[6], bottom = new float[6], height = new float[6], toMuzzle = new float[6];
+            for (int s = 0; s < 6; s++)
+            {
+                int[] tris = d.Triangles[s];
+                for (int i = 0; i + 2 < tris.Length; i += 3)
+                {
+                    int a = tris[i] * 3, b = tris[i + 1] * 3, c = tris[i + 2] * 3;
+                    double ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+                    double vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+                    double fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+                    double nx = d.Normals[a] + d.Normals[b] + d.Normals[c], ny = d.Normals[a + 1] + d.Normals[b + 1] + d.Normals[c + 1], nz = d.Normals[a + 2] + d.Normals[b + 2] + d.Normals[c + 2];
+                    if (!(fx * nx + fy * ny + fz * nz > 0))
+                    {
+                        facingAway++;
+                    }
+                    area[s] += 0.5 * Math.Sqrt(fx * fx + fy * fy + fz * fz);
+                    volume += (p[a] * ((double)p[b + 1] * p[c + 2] - (double)p[b + 2] * p[c + 1])
+                             + p[a + 1] * ((double)p[b + 2] * p[c] - (double)p[b] * p[c + 2])
+                             + p[a + 2] * ((double)p[b] * p[c + 1] - (double)p[b + 1] * p[c])) / 6;
+                }
+                top[s] = float.MinValue;
+                bottom[s] = toMuzzle[s] = float.MaxValue;
+                double heights = 0;
+                foreach (int v in tris)
+                {
+                    float x = p[v * 3] - d.Muzzle[0], y = p[v * 3 + 1], z = p[v * 3 + 2] - d.Muzzle[2];
+                    top[s] = Math.Max(top[s], y);
+                    bottom[s] = Math.Min(bottom[s], y);
+                    heights += y;
+                    toMuzzle[s] = Math.Min(toMuzzle[s], (float)Math.Sqrt(x * x + (y - d.Muzzle[1]) * (y - d.Muzzle[1]) + z * z));
+                }
+                height[s] = (float)(heights / Math.Max(1, tris.Length));
+            }
+            Check(facingAway == 0, "every triangle faces the way its normals point (" + facingAway + " do not)");
+            Check(volume > 0.1, "the figure is not inside out: its triangles enclose " + volume.ToString("0.000", CultureInfo.InvariantCulture) + " cubic metres");
+
+            // Every slot's colour is on the parts it is meant for. Swapping any two slots breaks at least one of these.
+            for (int s = 0; s < 6; s++)
+            {
+                Check(s == AvatarData.SlotSuit || area[AvatarData.SlotSuit] > 2 * area[s], "most of the figure is suit: more than twice the " + slotNames[s] + " slot");
+                Check(s == AvatarData.SlotVisor || area[AvatarData.SlotVisor] < area[s], "the visor is the smallest slot: smaller than the " + slotNames[s] + " slot");
+            }
+            Check(Array.IndexOf(top, Max(top)) == AvatarData.SlotAccent, "the stripe over the top of the helmet is in the player's colour");
+            Check(Array.IndexOf(bottom, Min(bottom)) == AvatarData.SlotHoses, "the boot soles, the lowest part, are in the hoses slot");
+            Check(Array.IndexOf(toMuzzle, Min(toMuzzle)) == AvatarData.SlotVisorRing, "the barrel beams start from is metal (the visor ring slot)");
+            Check(Array.IndexOf(height, Min(height)) == AvatarData.SlotCuffs && top[AvatarData.SlotCuffs] < -0.2f,
+                "gloves, joints and boots (the cuffs slot) are all below the chest: highest at " + top[AvatarData.SlotCuffs]);
+
+            // The visor's slot also colours a small screen on the chest, so only the part at the head counts here.
+            float[] visor = Centroid(d, AvatarData.SlotVisor, 0.35f), suit = Centroid(d, AvatarData.SlotSuit, float.MaxValue);
+            Check(visor[2] > suit[2] + 0.05f, "the visor is at the front (+Z): visor z " + visor[2] + ", suit z " + suit[2]);
+            Check(visor[1] > suit[1] + 0.2f, "the head is at the top (+Y): visor y " + visor[1] + ", suit y " + suit[1]);
+            Check(Math.Abs(visor[0]) < 0.02f && Math.Abs(visor[1]) < 0.1f && visor[2] > 0.05f && visor[2] < 0.3f,
+                "the visor sits just in front of the eyes: " + visor[0] + ", " + visor[1] + ", " + visor[2]);
+
+            float[] lo = { float.MaxValue, float.MaxValue, float.MaxValue }, hi = { float.MinValue, float.MinValue, float.MinValue };
+            for (int i = 0; i < d.VertexCount * 3; i++)
+            {
+                lo[i % 3] = Math.Min(lo[i % 3], p[i]);
+                hi[i % 3] = Math.Max(hi[i % 3], p[i]);
+            }
+            // The simple figure reaches from +0.22 to -1.70 and name tags are drawn at +0.45.
+            Check(hi[1] >= 0.15f && hi[1] <= 0.30f, "the top of the figure stays below the name tag: " + hi[1]);
+            Check(lo[1] >= -1.75f && lo[1] <= -1.4f, "the figure is about as tall as the simple one: feet at " + lo[1]);
+            Check(lo[0] >= -0.6f && hi[0] <= 0.6f && lo[2] >= -0.6f && hi[2] <= 0.8f,
+                "the figure stays within arm's reach of the eyes: x " + lo[0] + ".." + hi[0] + ", z " + lo[2] + ".." + hi[2]);
+            Check(d.Muzzle[0] > 0.1f && d.Muzzle[2] > 0.3f && d.Muzzle[1] < -0.2f && d.Muzzle[1] > -0.7f,
+                "beams start at the right hand, in front and below the eyes: " + d.Muzzle[0] + ", " + d.Muzzle[1] + ", " + d.Muzzle[2]);
+            Check(Min(toMuzzle) < 0.03f && Math.Abs(d.Muzzle[2] - hi[2]) < 0.01f,
+                "beams start at the very tip of the tool: nearest point " + Min(toMuzzle) + " m away, the figure reaches forward to " + hi[2]);
+        }
+
+        private static float Max(float[] values)
+        {
+            float best = float.MinValue;
+            foreach (float v in values)
+            {
+                best = Math.Max(best, v);
+            }
+            return best;
+        }
+
+        private static float Min(float[] values)
+        {
+            float best = float.MaxValue;
+            foreach (float v in values)
+            {
+                best = Math.Min(best, v);
+            }
+            return best;
+        }
+
+        /// <summary>The average position of one material slot's triangle corners that lie within reach metres of the eyes.</summary>
+        private static float[] Centroid(AvatarData d, int slot, float reach)
+        {
+            var sum = new double[3];
+            int n = 0;
+            foreach (int v in d.Triangles[slot])
+            {
+                float x = d.Positions[v * 3], y = d.Positions[v * 3 + 1], z = d.Positions[v * 3 + 2];
+                if (x * x + y * y + z * z <= (double)reach * reach)
+                {
+                    sum[0] += x;
+                    sum[1] += y;
+                    sum[2] += z;
+                    n++;
+                }
+            }
+            n = Math.Max(1, n);
+            return new[] { (float)(sum[0] / n), (float)(sum[1] / n), (float)(sum[2] / n) };
         }
 
         private static string Name(byte type)

@@ -6,9 +6,10 @@ namespace ShipbreakerCoop
 {
     /// <summary>
     /// The astronaut mesh, embedded in the mod's DLL in the mod's own packed format (a small header, then
-    /// deflate-compressed vertex and triangle arrays scrambled with a fixed keystream). The model is licensed
-    /// for use inside products only, so the mod never writes it out as a model file, and the data is not part
-    /// of the public source. Decoding only produces vertex, normal and index arrays for a Unity mesh.
+    /// deflate-compressed vertex and triangle arrays scrambled with a fixed keystream). This fork's model is
+    /// its own: tools/avatar/make_avatar.py generates and packs assets/Avatar.bin. The scrambling is kept from
+    /// the original mod, whose licensed model could not ship as a plain model file; it lets one decoder read
+    /// both. Decoding only produces vertex, normal and index arrays for a Unity mesh.
     /// Pure C# (no Unity calls) so it can run on a worker thread and be tested outside the game.
     /// </summary>
     internal sealed class AvatarData

@@ -134,6 +134,7 @@ namespace ShipbreakerCoop
 
         private void OnApplicationQuit()
         {
+            SelfUpdate.MarkRunningFine(); // closed normally: this start did not crash
             try
             {
                 Leave("Game closing");
@@ -175,6 +176,7 @@ namespace ShipbreakerCoop
         private void Update()
         {
             Safe(Window.Update, "window");
+            Safe(TickUpdater, "updater");
             Net.TryInit();
             if (!Net.Initialized)
             {
@@ -276,6 +278,19 @@ namespace ShipbreakerCoop
             if (reminder.Length > 0)
             {
                 Notify(reminder);
+            }
+        }
+
+        /// <summary>Shows what the self-updater found, once, and tells it when this start has been running for a minute.</summary>
+        private void TickUpdater()
+        {
+            if (SelfUpdate.TryTakeNotice(out string notice))
+            {
+                Notify(notice);
+            }
+            if (Time.realtimeSinceStartup > 60f)
+            {
+                SelfUpdate.MarkRunningFine();
             }
         }
 
@@ -760,6 +775,10 @@ namespace ShipbreakerCoop
                     case Msg.Reject:
                         string reason = r.ReadStr();
                         Notify("The host refused the connection: " + reason);
+                        if (SelfUpdate.RestartVersion.Length > 0 && reason.StartsWith("mod version mismatch", StringComparison.Ordinal))
+                        {
+                            Notify("Version " + SelfUpdate.RestartVersion + " of the mod was installed while the game was running. Restart the game, then join again.");
+                        }
                         Leave("Rejected: " + reason);
                         break;
                     case Msg.PeerList:

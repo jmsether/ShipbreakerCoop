@@ -7,7 +7,7 @@ using System.Text;
 namespace ShipbreakerCoop.Tests
 {
     /// <summary>Checks for the engine-free parts of the mod. Exit code = number of failed checks.</summary>
-    internal static class Program
+    internal static partial class Program
     {
         private static int sChecks;
         private static int sFailed;
@@ -37,6 +37,7 @@ namespace ShipbreakerCoop.Tests
             LogTextTests();
             AvatarTests();
             PeerVersionTests();
+            UpdateTests();
             Console.WriteLine(sFailed == 0 ? "ALL OK (" + sChecks + " checks)" : sFailed + " of " + sChecks + " checks FAILED");
             return sFailed;
         }

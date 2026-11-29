@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.8 (fork)
+
+- New: the mod updates itself. When the game starts it asks GitHub whether there is a newer version; if so it downloads it, checks it against GitHub's checksum as the installer does, replaces its own file and tells you to restart the game. The new version is used from the next start. Nothing else is installed or changed, and the game is not held up while it checks. If the version you have is withdrawn, it goes back to the one before it in the same way.
+- It is on by default. "Update the mod automatically" in the F7 window switches it off; then nothing is contacted. When it is on, GitHub sees your IP address and which version of the mod is asking, nothing else.
+- If the game did not get going the last time (it crashed, or was closed in its first minute by force), the mod looks for a newer version before loading the rest of itself. That start can take up to about eight seconds longer.
+- If a join is refused while an update is waiting for a restart, the mod now says so.
+- From this version on you normally don't need the installer any more; keep it for a first install or a repair. The player guide and changelog.txt in the game folder are only refreshed by the installer; the newest changes are always on the Releases page.
+- Works with 0.5.5 to 0.5.7 (same protocol).
+
 ## 0.5.7 (fork)
 
 - New: a reminder when players in a session have different mod versions. A notice appears when a player joins. After that, for as long as it is true, a short line stays under the co-op status at the top of the screen and the F7 window says who has which version ("0.5.6 or older" for builds from before this one, which don't say). It only needs 0.5.7 on the PC that shows it, and it never stops anyone from joining.

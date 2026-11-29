@@ -4,7 +4,7 @@ A co-op multiplayer mod for **Hardspace: Shipbreaker** (Steam). One player hosts
 
 > **This is a fork** of [ScoutMaester/ShipbreakerCoop](https://github.com/ScoutMaester/ShipbreakerCoop) that works on lower bandwidth and better stability. Its builds are under this repository's Releases. So far it is the original 0.5.4 plus fixes for friends (rubber-banding pieces, late-showing melts, the salvage goals bar), extra measurements in the log, and its own astronaut figure for other players (see [CHANGELOG.md](CHANGELOG.md)).
 
-**Status:** experimental. Current version: **0.5.7**. Everyone in a session needs the same mod version and game version.
+**Status:** experimental. Current version: **0.5.8**. Everyone in a session needs the same mod version and game version.
 
 **Download:** see this fork's [Releases](../../releases).
 
@@ -44,13 +44,14 @@ This section is for players and for mod-site reviewers.
 
 ### Network
 
-The mod only talks to the other members of the player's own **friends-only Steam lobby**, through Steamworks peer-to-peer networking.
+The mod talks to the other members of the player's own **friends-only Steam lobby**, through Steamworks peer-to-peer networking, and, once per game start, to **GitHub** to keep itself up to date (see [Updates](#updates)).
 
 - **Steam calls it uses:**
   - `SteamNetworking.SendP2PPacket` / `ReadP2PPacket` / `AcceptP2PSessionWithUser`
   - `SteamMatchmaking` lobby calls
   - `SteamFriends` (invite overlay, rich presence)
-- **Not used:** no other sockets, web requests, servers, auto-updater or telemetry.
+- **The updater's requests:** `https://api.github.com/repos/<this repository>/releases/...` and the release's zip. They carry nothing but the mod's version (in the User-Agent); GitHub also sees the player's IP address. All of it is in `src/Update/HttpsGet.cs`, and it is off when "Update the mod automatically" is switched off.
+- **Not used:** no other sockets, web requests or servers, and no telemetry.
 - **Where it lives:** `src/Net/SteamNet.cs` holds all Steam calls. Message routing is in `src/CoopManager.cs`. Message formats are in `src/Net/Protocol.cs` and `src/World/*.cs`.
 - **Incoming data is untrusted:** it's bounds-checked and size-limited, and connections are only accepted from members of the current lobby.
 
@@ -62,6 +63,7 @@ The mod writes only these files:
 - the BepInEx log
 - a temporary copy of the host's ship while joining: `BepInEx/cache/ShipbreakerCoop_ship_*.bin`, deleted after loading
 - save backups, in `ShipbreakerCoop Save Backups` next to the game's saves (`src/Saves/SaveBackupCore.cs`)
+- when it updates itself: its own file, `BepInEx/plugins/ShipbreakerCoop/ShipbreakerCoop.dll`, and in `BepInEx/cache` the new file while it is being checked (`ShipbreakerCoop.dll.new`), the file it replaced (`ShipbreakerCoop.dll.previous`), a note of what it installed (`ShipbreakerCoop.dll.installed`) and a mark that a start is under way (`ShipbreakerCoop.started`)
 
 It only ever **reads** the game's save files. It deletes only its own old backups and its own cache files. The one program it starts is Explorer, and only when you click "Open backups folder".
 
@@ -92,11 +94,30 @@ pwsh ./build.ps1 -GameDir "D:\SteamLibrary\steamapps\common\Hardspace Shipbreake
 powershell -ExecutionPolicy Bypass -File tools\release.ps1
 ```
 
-**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer, the sync rules in `src/World/SyncRails.cs`, the mod-version reminder in `src/Net/PeerVersion.cs` and the astronaut model file) are tested without it:
+**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer, the sync rules in `src/World/SyncRails.cs`, the mod-version reminder in `src/Net/PeerVersion.cs`, the self-updater in `src/Update/` and the astronaut model file) are tested without it:
 
 ```powershell
 dotnet run -c Release --project tests/CoreTests
 ```
+
+### Updates
+
+From 0.5.8 the mod updates itself. Once per game start, on a background thread, it asks GitHub for this repository's latest release. If that is a newer version, it downloads the zip, checks it, replaces its own DLL and tells the player to restart; the new version runs from the next start. It is on by default and can be switched off in the F7 window (`[Updates] AutoUpdate` in the config file).
+
+- **What is trusted:** GitHub over TLS, and whoever can publish releases in this repository. The zip must come from this repository's release page and have the size and SHA-256 that GitHub's API lists for it (the source and checksum checks the one-click installer makes), and it must contain exactly one mod DLL of a plausible size at the mod's path.
+- **What is replaced:** only `BepInEx/plugins/ShipbreakerCoop/ShipbreakerCoop.dll`, in one step, with the replaced file kept in `BepInEx/cache`. The mod loader and the text files are left to the installer, so the player guide and `changelog.txt` in the game folder keep describing the version that was installed with it.
+- **Going back:** a build is moved back to the latest release only if the updater itself installed it and its release has since been flagged as a prerelease or deleted. Builds copied in by hand are never touched. No version older than 0.5.8 is ever installed, because from there no later fix would arrive.
+- **After a bad start:** if the previous start crashed or was killed in its first minute, the check runs before the rest of the mod loads, so a fixed release can replace a build that no longer starts properly. That holds the game's start up for at most about eight seconds.
+- **What it cannot do:** repair a build that fails to load at all. That needs the installer.
+
+Rules for whoever publishes releases here:
+
+- The release tag is `v` plus the version in `src/Plugin.cs`, and the version is digits and dots only.
+- To withdraw a release, flag it as a prerelease. Copies the updater installed go back to the latest release at their next start; copies installed any other way stay until a release with a higher version is out, so always follow up with a fixed one.
+- Deleting a release, or turning it back into a draft even for a moment, counts as withdrawing it.
+- Never replace a release's zip under the same tag, and never rename the repository: installed copies look for it under this name.
+- A release that changes `ProtocolVersion` cannot connect to the one before it: tell everyone to restart the game once after it is out, before the session.
+- The logic is in `src/Update/` and is covered by `tests/CoreTests` against a fake GitHub.
 
 ### Source layout
 
@@ -105,6 +126,7 @@ dotnet run -c Release --project tests/CoreTests
 | `src/Plugin.cs` | BepInEx entry point and settings |
 | `src/CoopManager.cs` | Session, peers, message routing |
 | `src/Net/` | Steam networking and the message protocol |
+| `src/Update/` | Keeping the mod up to date from this repository's releases |
 | `src/Patches.cs` | Game hooks |
 | `src/World/ShipSync.cs` | Sending the host's ship to joining players |
 | `src/World/EventSync.cs` | Cuts, joint breaks, destruction, explosions |

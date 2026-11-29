@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
@@ -12,7 +13,7 @@ namespace ShipbreakerCoop
     {
         public const string Guid = "com.shipbreakercoop.mod";
         public const string Name = "Shipbreaker Co-op";
-        public const string Version = "0.5.7";
+        public const string Version = "0.5.8";
 
         /// <summary>Bumped whenever the wire format changes. Host and clients must match.</summary>
         public const int ProtocolVersion = 6;
@@ -38,7 +39,22 @@ namespace ShipbreakerCoop
         {
             Instance = this;
             Log = Logger;
+            // First and on its own: whatever else in this build fails to start, a fixed version can still arrive.
+            SelfUpdate.Start(Config, Info.Location, Logger);
+            try
+            {
+                Init();
+            }
+            catch (Exception ex)
+            {
+                Log.LogError($"{Name} {Version} could not start: {ex}");
+            }
+        }
 
+        /// <summary>Everything but the updater. Kept out of Awake so that a part that no longer fits the game cannot stop Awake itself from running.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void Init()
+        {
             MenuKey = Config.Bind("General", "MenuKey", KeyCode.F7, "Key that opens the co-op window.");
             ShowNameTags = Config.Bind("General", "ShowNameTags", true, "Draw player names above other players.");
             ShowHud = Config.Bind("General", "ShowHud", true, "Show a small co-op status line in the corner while connected.");

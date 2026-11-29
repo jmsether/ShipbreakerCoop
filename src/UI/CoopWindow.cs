@@ -22,6 +22,7 @@ namespace ShipbreakerCoop
         private GUIStyle mWarning;
         private readonly GUIContent mToastText = new GUIContent();
         private const string kVersionHud = "Mod versions differ - details in the co-op window";
+        private const string kRestartHud = "A mod update was installed - restart the game to use it";
 
         public CoopWindow(CoopManager mgr)
         {
@@ -129,9 +130,15 @@ namespace ShipbreakerCoop
                 text += "     Host's account - " + mMgr.Career.HostMoneyText;
             }
             GUI.Label(new Rect(12f, 8f, 900f, 22f), text, mHud);
+            float y = 28f;
             if (mMgr.VersionReminder.Length > 0)
             {
-                GUI.Label(new Rect(12f, 28f, 900f, 22f), kVersionHud, mHud); // toasts fade; this stays while it is true, and the window says who
+                GUI.Label(new Rect(12f, y, 900f, 22f), kVersionHud, mHud); // toasts fade; this stays while it is true, and the window says who
+                y += 20f;
+            }
+            if (SelfUpdate.RestartVersion.Length > 0)
+            {
+                GUI.Label(new Rect(12f, y, 900f, 22f), kRestartHud, mHud);
             }
         }
 
@@ -292,6 +299,8 @@ namespace ShipbreakerCoop
                 Saves.SaveBackup.OpenFolder();
             }
             GUILayout.EndHorizontal();
+            SelfUpdate.Enabled = GUILayout.Toggle(SelfUpdate.Enabled, " Update the mod automatically (asks GitHub when the game starts)");
+            GUILayout.Label("    " + SelfUpdate.Status, mSmall);
             CoopPlugin.VerboseLogging.Value = GUILayout.Toggle(CoopPlugin.VerboseLogging.Value, " Detailed logging (for bug reports)");
         }
 

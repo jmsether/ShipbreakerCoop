@@ -8,8 +8,9 @@
 
     The mod loader, licenses and player guide are taken from the upstream v0.5.2 player zip, which is
     downloaded once into bin/ and only used if its SHA-256 matches the value pinned below. The mod DLL in it
-    is replaced by the one built here, changelog.txt by this repository's CHANGELOG.md, and its two credits
-    for the original mod's astronaut model by credits for this fork's own.
+    is replaced by the one built here, changelog.txt by this repository's CHANGELOG.md, its two credits for
+    the original mod's astronaut model by credits for this fork's own, and the guide's paragraphs on updating,
+    network use and files by ones that describe the self-updater.
 
     Rail contract
       Base zip   Used only when its SHA-256 equals $BaseZipSha256; anything else stops the build.
@@ -18,9 +19,10 @@
       Model      assets/Avatar.bin is embedded in the DLL. A missing file, or a DLL that turns out not to
                  contain exactly that file, stops the build: the mod would quietly draw the simple figures.
       Guide      The base zip's player guide is for the original mod's 0.5.2: its version, its credit for a
-                 model this build does not contain and its pointer to a download this fork does not make
-                 are replaced. If a text to replace is not found exactly once, or an old one is still
-                 there afterwards, nothing is packed.
+                 model this build does not contain, its pointer to a download this fork does not make and
+                 its promises about network use and files (written before the mod could update itself) are
+                 replaced. If a text to replace is not found exactly once, or an old one is still there
+                 afterwards, nothing is packed.
       Output     dist/ShipbreakerCoop_v<version>.zip, entries with forward slashes, winhttp.dll written last
                  (the mod loader only switches on once every other file is in place). An older zip of the
                  same version is removed before anything else can stop the run, and the new one only gets
@@ -116,7 +118,24 @@ $title = "SHIPBREAKER CO-OP  v$version  (experimental, fork)"
 $guideEdits = @(
     @('(?m)\ASHIPBREAKER CO-OP  v0\.5\.2  \(experimental\)\r?\n=+$', "$title`n$('=' * $title.Length)"),
     @('Already have BepInEx 5 installed\? Use the "plugin only" download instead and\r?\ncopy its BepInEx folder into the game folder\.',
-      "To update: copy the files from a newer zip over the old ones, or run the one-click`ninstaller again if that is how you got the mod."),
+      "Updates: the mod updates itself when the game starts and tells you to restart`n(see WHAT THIS MOD DOES ON YOUR PC). Only the mod itself is updated that way:`nthis guide and changelog.txt stay as installed, and the newest changes are`nlisted on the mod's Releases page on GitHub. You can also run the one-click`ninstaller again, or copy the files from a newer zip over the old ones."),
+    @('(?s)- Network: it only talks to the other players.*?no other internet access\.',
+      ("- Network: it talks to the other players in your co-op lobby, through Steam's`n" +
+       "  peer-to-peer networking (lobbies are friends-only). When the game starts it`n" +
+       "  also asks GitHub whether this mod has a newer version and, if so, downloads`n" +
+       "  and installs it; the new version is used the next time you start the game.`n" +
+       "  (If the version you have was withdrawn, it goes back to the one before it.)`n" +
+       "  GitHub sees your IP address and which version of the mod is asking, nothing`n" +
+       "  else. You can switch this off in the F7 window (`"Update the mod`n" +
+       "  automatically`"). It has no analytics and no other internet access.")),
+    @('(?s)- Files it writes: its settings.*?Removing the mod returns the game to normal\.',
+      ("- Files it writes: its settings (BepInEx\config\com.shipbreakercoop.mod.cfg),`n" +
+       "  the BepInEx log, a temporary copy of the host's ship while joining and the`n" +
+       "  updater's working files (BepInEx\cache), the save backups described above`n" +
+       "  and, when it updates itself, its own file`n" +
+       "  (BepInEx\plugins\ShipbreakerCoop\ShipbreakerCoop.dll).`n" +
+       "- It doesn't change any of the game's own files; everything else happens in`n" +
+       "  memory while the game runs. Removing the mod returns the game to normal.")),
     @('(?s)- Astronaut model:.*?(?=\r?\n- )',
       "- Astronaut model: made for this fork of the mod. The script that generates it`n  (tools/avatar/make_avatar.py) is in the fork's source code on GitHub, under the`n  mod's MIT License."),
     @('(?m)^CHANGES IN 0\.5\.2\r?$', "Newer changes are listed in changelog.txt, next to this file.`n`n`nCHANGES IN 0.5.2")
@@ -129,7 +148,7 @@ foreach ($guideEdit in $guideEdits) {
 }
 [IO.File]::WriteAllText($guide, $guideText)
 foreach ($file in $notices, $guide) {
-    if ([IO.File]::ReadAllText($file) -match 'TurboSquid|levermanteam|plugin only|v0\.5\.2  \(experimental\)') { throw "Nothing was packed: $file still describes the original mod's download." }
+    if ([IO.File]::ReadAllText($file) -match 'TurboSquid|levermanteam|plugin only|v0\.5\.2  \(experimental\)|no\s+auto-updater|only talks to the other players') { throw "Nothing was packed: $file still describes the original mod's download." }
 }
 $prefix = $stage.TrimEnd('\').Length + 1
 $files = Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object { $_.FullName.Substring($prefix) -replace '\\', '/' } |

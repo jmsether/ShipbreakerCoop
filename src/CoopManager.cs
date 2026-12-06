@@ -535,7 +535,9 @@ namespace ShipbreakerCoop
             GamePlace where = Bay.Place;
             bool inBay = where == GamePlace.Level && GameInfo.InBay;
             bool loading = where == GamePlace.Busy || (IsClient && (MyWorld == WorldState.Receiving || MyWorld == WorldState.Loading));
-            bool shared = IsHost ? NetRegistry.Active : MyWorld == WorldState.Synced;
+            // A host is in the shared ship as soon as a shift is open that friends would be taken into: the object
+            // registry only starts with the first friend, and a host alone in the ship is not "loading".
+            bool shared = IsHost ? Ship.HostShiftOpen : MyWorld == WorldState.Synced;
             MemberPlace place = LobbyRules.LocalPlace(inBay, loading, shared);
             if (place != mPublishedPlace)
             {

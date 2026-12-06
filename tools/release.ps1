@@ -138,6 +138,29 @@ $guideEdits = @(
        "  memory while the game runs. Removing the mod returns the game to normal.")),
     @('(?s)- Astronaut model:.*?(?=\r?\n- )',
       "- Astronaut model: made for this fork of the mod. The script that generates it`n  (tools/avatar/make_avatar.py) is in the fork's source code on GitHub, under the`n  mod's MIT License."),
+    @('(?s)HOST\r?\n  1\. Load into a bay.*?4\. Your career save is never touched\.',
+      ("HOST`n" +
+       "  1. Load into a bay: Free Play, or your own Career shift.`n" +
+       "  2. Press Esc and choose `"Co-op`", then `"Host co-op session`" and `"Invite`n" +
+       "     friends`". The same panel shows who is in the lobby and where they are.`n" +
+       "  3. Your ship is shared automatically with everyone who joins.`n" +
+       "  4. Money and progress go to the host's save.`n" +
+       "`n" +
+       "FRIENDS`n" +
+       "  1. On the main menu, choose `"Join friend`" and pick the friend who is`n" +
+       "     hosting. Or accept the host's Steam invite, or right-click the host in`n" +
+       "     your Steam friends list and choose `"Join Game`".`n" +
+       "  2. The panel shows who is in the lobby. As soon as the host has a ship open,`n" +
+       "     the game loads a bay for you and the host's ship is put in it. When the`n" +
+       "     session ends you are back at the menu.`n" +
+       "  3. If that leaves you waiting at the menu, start Free Play with any ship and`n" +
+       "     join again: the host's ship then replaces yours.`n" +
+       "  4. You'll see each other as astronauts with name tags, in your own player`n" +
+       "     colours. Your career save is never touched.`n" +
+       "`n" +
+       "The line in the top-left corner says that the mod is loaded and what it is`n" +
+       "doing (`"CO-OP $version  READY`", `"HOSTING 2/4`" and so on). The F7 window has`n" +
+       "the same buttons and all the settings.")),
     @('(?m)^CHANGES IN 0\.5\.2\r?$', "Newer changes are listed in changelog.txt, next to this file.`n`n`nCHANGES IN 0.5.2")
 )
 $guideText = [IO.File]::ReadAllText($guide)

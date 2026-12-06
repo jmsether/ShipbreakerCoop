@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.9 (fork)
+
+- New: co-op is in the game's own menus. The main menu and the profile screen have a "Join friend" entry, and the pause menu (Esc) has "Co-op". Both open one panel in the game's own style.
+- For friends: "Join friend" lists the Steam friends who are hosting, with a JOIN button for each. After joining, the panel shows who is in the lobby. As soon as the host has a ship open, the game loads a bay for you and the host's ship is put in it; when the session ends you are back at the menu. You no longer have to start Free Play first. A Steam invite, or "Join Game" in the Steam friends list, does the same from the menus. If you join while you are already in a Free Play bay, everything works as before.
+- For the host: in the bay, press Esc and choose "Co-op" to start a session, invite friends, see who is in the lobby and where each player is (in the ship, loading, not in the shift), and stop hosting. You can also start hosting from the main menu before you load a shift; friends who join then wait in the lobby until your ship is there.
+- New: a line in the top-left corner is always there and says that the mod is loaded and what it is doing: "CO-OP 0.5.9 READY", "HOSTING 2/4", "WITH <host> 2/4", or a warning when Steam is not connected or a part of the mod could not start.
+- CANCEL while a join or a new session is still being set up is final: Steam's late answer no longer brings the session back.
+- The F7 window is still there, with all its settings and buttons.
+- Not tried with two players yet: this was tested on one PC, with made-up friends in the list and a join that fails on purpose. If "Join friend" leaves you waiting at the menu, start Free Play with any ship and join again, which is the way it worked before.
+- Works with 0.5.5 to 0.5.8 (same protocol). A host on an older version does not say whether a shift is open, so a friend who joins from the menu is taken into a bay right away.
+
 ## 0.5.8 (fork)
 
 - New: the mod updates itself. When the game starts it asks GitHub whether there is a newer version; if so it downloads it, checks it against GitHub's checksum as the installer does, replaces its own file and tells you to restart the game. The new version is used from the next start. Nothing else is installed or changed, and the game is not held up while it checks. If the version you have is withdrawn, it goes back to the one before it in the same way.

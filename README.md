@@ -20,6 +20,7 @@ A co-op multiplayer mod for **Hardspace: Shipbreaker** (Steam). One player hosts
 - **Visible teammates:** each teammate appears as an astronaut in their own colour, with their grapple rope, tethers, stinger beam and splitsaw shots drawn using the game's own effects.
 - **Automatic save backups:** taken every time the game starts and before every co-op session.
 - **Friends-only Steam lobbies:** invites go through the Steam overlay or "Join Game". Up to 4 players by default, configurable up to 8.
+- **In the game's own menus:** "Join friend" on the main menu lists the friends who are hosting and takes you into the host's ship; "Co-op" in the pause menu starts a session and shows the lobby. A line in the top-left corner says that the mod is loaded and what it is doing.
 
 ## Install
 
@@ -33,8 +34,9 @@ Already using BepInEx 5 (x64)? Use the "PluginOnly" zip instead.
 
 ### How to play
 
-- **Host:** load into a bay (Free Play or your own Career shift), press **F7**, click "Host co-op session", then "Invite friends".
-- **Friends:** start Free Play with any ship, then accept the invite. The host's ship replaces yours.
+- **Host:** load into a bay (Free Play or your own Career shift), press **Esc**, choose "Co-op", then "Host co-op session" and "Invite friends".
+- **Friends:** choose "Join friend" on the main menu and pick the host, or accept the Steam invite. The game loads a bay and the host's ship is put in it.
+- The **F7** window has the same buttons and all the settings.
 
 The full player guide is in [`README_ShipbreakerCoop.txt`](../../releases), which comes with every release zip.
 
@@ -136,6 +138,9 @@ Rules for whoever publishes releases here:
 | `src/World/CareerSync.cs` | Shared career (upgrades, money, rules) |
 | `src/Players/` | Other players' astronauts and tool effects |
 | `src/Saves/` | Automatic save backups |
+| `src/Session/` | What the menus show and may do: lobby view, friends who are hosting, joining from the menus (engine-free) |
+| `src/Game/` | The one door to the game's scene loader (into a Free Play bay and back to the menus) |
+| `src/UI/NativeMenus.cs`, `CoopDialog.cs`, `NativeUi.cs` | The entries in the game's menus, the co-op panel and the corner line |
 | `src/UI/CoopWindow.cs` | The F7 window |
 
 ## Credits and licenses

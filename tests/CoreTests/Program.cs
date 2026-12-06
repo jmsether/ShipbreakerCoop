@@ -36,6 +36,7 @@ namespace ShipbreakerCoop.Tests
             ReplyTimerTests();
             LogTextTests();
             AvatarTests();
+            FigureTests();
             PeerVersionTests();
             UpdateTests();
             SessionTests();

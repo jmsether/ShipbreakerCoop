@@ -17,9 +17,16 @@ Rail contract
             away from its normals or a figure that is inside out stops the script with an error before
             anything is written. Zero-area triangles are dropped. The file is replaced in one step once
             those checks have passed; the optional preview is rendered after that.
-  Output    The packed format AvatarData.Decode reads: "SCA1", the unpacked length, then the deflated mesh
-            (positions as floats, normals as signed bytes, 16-bit indices per slot, the muzzle point)
-            scrambled with the decoder's keystream.
+  Joints    Nine bones (BONE_NAMES): the body, and an upper and a lower bone for each arm and leg. Every point
+            follows one or two of them. A limb's skin and the ribbed cover of its joint bend with the joint;
+            every other part is stiff and moves the way its middle does (the knee pad, which sits on the
+            joint, goes halfway). The tool and the muzzle follow the right forearm. A point that two parts
+            share while following different bones stops the script before anything is written.
+  Output    The packed format AvatarData.Decode reads, version 2: "SCA1", the unpacked length, then the
+            deflated mesh scrambled with the decoder's keystream. The mesh is what version 1 was (positions
+            as floats, normals as signed bytes, 16-bit indices per slot, the muzzle point) followed by the
+            bones (parent, head, tail), two bones and the first one's share for every point, and the
+            muzzle's bone.
 """
 import bisect
 import math
@@ -45,6 +52,9 @@ LOOKS = (
     ((0.30, 0.30, 0.32), 0.1, 0.30),
 )
 MAX_VERTICES = 65535
+# Bones, in the order FigureRig (src/Players) knows them by. A lower bone hangs on its upper bone, an upper bone on the body.
+BODY, THIGH_R, SHIN_R, THIGH_L, SHIN_L, UPPER_ARM_R, FOREARM_R, UPPER_ARM_L, FOREARM_L = range(9)
+BONE_NAMES = ("body", "thigh.R", "shin.R", "thigh.L", "shin.L", "upperarm.R", "forearm.R", "upperarm.L", "forearm.L")
 rad = math.radians
 
 
@@ -371,11 +381,59 @@ def jointed(points, radii, bend):
     return Path(pts, rs)  # for one joint: x = 0 start, 1 before the joint, 1.5 the joint, 2 after it, 3 end
 
 
+# ------------------------------------------------------------------------------------------------ the joints
+
+def follow(upper, lower, lower_share):
+    """Two bones and the first one's share out of 255. A point that follows a single bone names it twice."""
+    share = 255 - int(round(255 * max(0.0, min(1.0, lower_share))))
+    return (upper, upper, 255) if share == 255 else (lower, lower, 255) if share == 0 else (upper, lower, share)
+
+
+class Limb:
+    """An upper and a lower bone with the joint between them, for the parts whose names start with `prefix`.
+
+    The lower bone's share of a point goes smoothly from 0 to 1 across the plane that halves the corner at the
+    joint, over the stretch where the limb's skin turns that corner (`bend` metres along each bone, see jointed).
+    """
+
+    def __init__(self, prefix, bones, top, joint, end, bend):
+        self.prefix, (self.upper, self.lower) = prefix, bones
+        self.top, self.joint, self.end = V(top), V(joint), V(end)
+        along = (self.joint - self.top).normalized()
+        self.across = (along + (self.end - self.joint).normalized()).normalized()
+        self.reach = bend * along.dot(self.across)
+
+    def owns(self, name):
+        return name == self.prefix or name.startswith(self.prefix + ".")
+
+    def bends(self, name):
+        """The limb's skin and the ribbed cover of its joint bend; every other part of the limb is stiff."""
+        return name in (self.prefix, self.prefix + ".knee", self.prefix + ".elbow")
+
+    def at(self, p):
+        x = max(0.0, min(1.0, 0.5 + (V(p) - self.joint).dot(self.across) / (2 * self.reach)))
+        return follow(self.upper, self.lower, x * x * (3 - 2 * x))
+
+
+def skin_rule(limbs, name, pts):
+    """Which bones a part's points follow: a function from a point to (bone, bone, the first one's share of 255)."""
+    fixed = follow(BODY, BODY, 0.0)
+    if name.startswith("tool."):
+        fixed = follow(FOREARM_R, FOREARM_R, 0.0)
+    for limb in limbs:
+        if limb.owns(name):
+            if limb.bends(name):
+                return limb.at
+            fixed = limb.at(sum(pts, V((0, 0, 0))) / len(pts))  # stiff: all of it moves the way its middle does
+    return lambda p: fixed
+
+
 # ------------------------------------------------------------------------------------------------ the figure
 
 def build():
-    """The astronaut, floating with knees slightly bent and a hand tool in the right hand. Returns (model, muzzle)."""
+    """The astronaut, floating with knees slightly bent and a hand tool in the right hand. Returns (model, muzzle, limbs)."""
     m = Model()
+    limbs = []
 
     # Helmet: white shell, a wide dark visor in a metal frame, a stripe in the player's colour over the top.
     helmet = SEll((0, -0.035, 0.015), (0.185, 0.19, 0.185))
@@ -433,8 +491,9 @@ def build():
     m.torus("hose.helmet.ring", helmet.onto(socket, 0.004), socket - helmet.c, 0.021, 0.021, 0.007, RING, nu=16, nv=6)
 
     # Arms. The right one holds the tool out in front; the left one floats, relaxed.
-    def arm(name, shoulder, elbow, wrist, fwd, back, handed, curls):
+    def arm(name, bones, shoulder, elbow, wrist, fwd, back, handed, curls):
         p = jointed((shoulder, elbow, wrist), (0.084, 0.071, 0.057), 0.1)
+        limbs.append(Limb(name, bones, shoulder, elbow, wrist, 0.1))
         m.sell(name + ".shoulder", SEll(shoulder, (0.097, 0.097, 0.097)), ACCENT, nu=20, nv=10)
         m.tube(name, p, SUIT, n=16)
         c, t, u, v, ru, rv = p.at(0.62)
@@ -447,9 +506,9 @@ def build():
 
     grip_curls = (rad(25), rad(95), rad(165))
     wrist_r = V((0.275, 0.25, -0.5))
-    arm("arm.R", V((0.252, -0.035, -0.31)), V((0.328, 0.02, -0.555)), wrist_r, Y, X, 1.0, grip_curls)
-    arm("arm.L", V((-0.252, -0.035, -0.31)), V((-0.335, 0.0, -0.56)), V((-0.285, 0.2, -0.665)), (0.16, 0.8, -0.56), (-0.75, 0.15, 0.6), -1.0,
-        (rad(14), rad(40), rad(66)))
+    arm("arm.R", (UPPER_ARM_R, FOREARM_R), V((0.252, -0.035, -0.31)), V((0.328, 0.02, -0.555)), wrist_r, Y, X, 1.0, grip_curls)
+    arm("arm.L", (UPPER_ARM_L, FOREARM_L), V((-0.252, -0.035, -0.31)), V((-0.335, 0.0, -0.56)), V((-0.285, 0.2, -0.665)), (0.16, 0.8, -0.56),
+        (-0.75, 0.15, 0.6), -1.0, (rad(14), rad(40), rad(66)))
 
     # The tool: a pistol grip under a boxy body with a barrel. Beams start at the barrel's tip.
     grip = wrist_r + V((-0.03, 0.105, 0.0))
@@ -465,8 +524,9 @@ def build():
     muzzle = body + Y * (0.11 + 0.135)
 
     # Legs: ribbed knees with a pad in the player's colour, dark boots. The left knee is bent a little more.
-    def leg(name, hip, knee, ankle, pitch):
+    def leg(name, bones, hip, knee, ankle, pitch):
         p = jointed((hip, knee, ankle), (0.11, 0.089, 0.071), 0.09)
+        limbs.append(Limb(name, bones, hip, knee, ankle, 0.09))
         m.tube(name, p, SUIT, n=18)
         m.tube(name + ".knee", p, CUFFS, x0=1.0, x1=2.0, grow=0.003, n=18, seg=0.0065, ripple=ribs(0.008, 0.026), caps=("flat", "flat"), sharp=60)
         c, t, u, v, ru, rv = p.at(1.5)
@@ -481,15 +541,16 @@ def build():
         m.sell(name + ".sole", SEll(foot - top * 0.05, (0.08, 0.158, 0.03), 0.45, 0.75, rot=rot), HOSES, nu=20, nv=8)
         m.tube(name + ".band", p, ACCENT, x0=0.5, x1=0.72, grow=0.005, n=18, caps=("flat", "flat"))
 
-    leg("leg.R", V((0.107, -0.03, -0.845)), V((0.13, 0.16, -1.215)), V((0.14, 0.0, -1.535)), rad(18))
-    leg("leg.L", V((-0.107, -0.03, -0.845)), V((-0.128, 0.215, -1.19)), V((-0.142, 0.09, -1.52)), rad(26))
-    return m, muzzle
+    leg("leg.R", (THIGH_R, SHIN_R), V((0.107, -0.03, -0.845)), V((0.13, 0.16, -1.215)), V((0.14, 0.0, -1.535)), rad(18))
+    leg("leg.L", (THIGH_L, SHIN_L), V((-0.107, -0.03, -0.845)), V((-0.128, 0.215, -1.19)), V((-0.142, 0.09, -1.52)), rad(26))
+    return m, muzzle, limbs
 
 
 # ------------------------------------------------------------------------------------------------ packing
 
-def to_meshes(model):
-    """One Blender mesh per part, smooth-shaded with creases where faces meet at more than the part's angle."""
+def to_meshes(model, limbs):
+    """One Blender mesh per part, smooth-shaded with creases where faces meet at more than the part's angle,
+    each with its slot and the rule that says which bones its points follow."""
     meshes = []
     for name, pts, faces, slot, sharp in model.parts:
         me = bpy.data.meshes.new(name)
@@ -498,23 +559,24 @@ def to_meshes(model):
         me.update()
         me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
         me.set_sharp_from_angle(angle=rad(sharp))
-        meshes.append((me, slot))
+        meshes.append((me, slot, skin_rule(limbs, name, pts)))
     return meshes
 
 
-def pack(meshes, muzzle):
-    index, positions, normals = {}, [], []
+def pack(meshes, muzzle, limbs):
+    index, positions, normals, skin = {}, [], [], []
     triangles = [[] for _ in SLOT_NAMES]
-    dropped, inside_out, volume = 0, {}, 0.0
-    for me, slot in meshes:
+    dropped, inside_out, torn, volume = 0, {}, {}, 0.0
+    for me, slot, rule in meshes:
         me.calc_loop_triangles()
         corner_normals = me.corner_normals
         for lt in me.loop_triangles:
-            keys = []
+            keys, follows = [], {}
             for loop in lt.loops:
                 p, n = me.vertices[me.loops[loop].vertex_index].co, corner_normals[loop].vector
                 pos = (round(p.x, 5), round(p.z, 5), round(p.y, 5))  # Unity: x right, y up, z forward
                 keys.append((pos, tuple(max(-127, min(127, int(round(c * 127)))) for c in (n.x, n.z, n.y))))
+                follows[keys[-1]] = rule(p)
             ka, kb, kc = keys[0], keys[2], keys[1]  # reversed: the axis swap mirrors the figure
             pa, pb, pc = V(ka[0]), V(kb[0]), V(kc[0])
             face = (pb - pa).cross(pc - pa)
@@ -529,9 +591,14 @@ def pack(meshes, muzzle):
                     index[key] = len(positions)
                     positions.append(key[0])
                     normals.append(key[1])
+                    skin.append(follows[key])
+                elif skin[index[key]] != follows[key]:
+                    torn[me.name] = torn.get(me.name, 0) + 1
                 triangles[slot].append(index[key])
     if inside_out:
         raise SystemExit("Triangles facing away from their normals (%s); nothing was written." % ", ".join("%s %d" % kv for kv in inside_out.items()))
+    if torn:
+        raise SystemExit("Points shared by parts that follow different bones (%s); nothing was written." % ", ".join("%s %d" % kv for kv in torn.items()))
     if volume <= 0:
         raise SystemExit("The figure is inside out (it encloses %.3f cubic metres); nothing was written." % volume)
     if len(positions) > MAX_VERTICES:
@@ -540,7 +607,15 @@ def pack(meshes, muzzle):
         if not tris or len(tris) > 3 * 200000:
             raise SystemExit("The %s slot has %d triangles; the mod loads 1 to 200000. Nothing was written." % (name, len(tris) // 3))
 
-    raw = bytearray(struct.pack("<Iiii", 0x56414353, 1, len(positions), len(SLOT_NAMES)))
+    bones = [None] * len(BONE_NAMES)
+    bones[BODY] = (-1, V((0, 0, 0)), V((0, 0, 0)))
+    for limb in limbs:
+        bones[limb.upper] = (BODY, limb.top, limb.joint)
+        bones[limb.lower] = (limb.upper, limb.joint, limb.end)
+    if None in bones:
+        raise SystemExit("The %s bone belongs to no limb; nothing was written." % BONE_NAMES[bones.index(None)])
+
+    raw = bytearray(struct.pack("<Iiii", 0x56414353, 2, len(positions), len(SLOT_NAMES)))
     for p in positions:
         raw += struct.pack("<3f", *p)
     for n in normals:
@@ -548,6 +623,12 @@ def pack(meshes, muzzle):
     for tris in triangles:
         raw += struct.pack("<i", len(tris)) + struct.pack("<%dH" % len(tris), *tris)
     raw += struct.pack("<3f", muzzle.x, muzzle.z, muzzle.y)
+    raw += struct.pack("<i", len(bones))
+    for parent, head, tail in bones:
+        raw += struct.pack("<b6f", parent, head.x, head.z, head.y, tail.x, tail.z, tail.y)
+    for points_bones in skin:
+        raw += struct.pack("<3B", *points_bones)
+    raw += struct.pack("<B", FOREARM_R)
     deflater = zlib.compressobj(9, zlib.DEFLATED, -15)
     packed = bytearray(deflater.compress(bytes(raw)) + deflater.flush())
     key = 0x5EED1E55
@@ -560,6 +641,9 @@ def pack(meshes, muzzle):
         len(positions), sum(len(t) for t in triangles) // 3, ", ".join("%s %d" % (n, len(t) // 3) for n, t in zip(SLOT_NAMES, triangles)), dropped))
     print("  Unity bounds x %.3f..%.3f, y %.3f..%.3f, z %.3f..%.3f; muzzle %.3f, %.3f, %.3f" % (
         lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], muzzle.x, muzzle.z, muzzle.y))
+    print("  %d bones; points per bone: %s; %d points bend with a joint" % (
+        len(bones), ", ".join("%s %d" % (name, sum(1 for s in skin if s[2] == 255 and s[0] == i)) for i, name in enumerate(BONE_NAMES)),
+        sum(1 for s in skin if s[2] != 255)))
     return b"SCA1" + struct.pack("<i", len(raw)) + bytes(packed)
 
 
@@ -581,7 +665,7 @@ def render_preview(meshes, folder, accent):
         bsdf.inputs["Metallic"].default_value = metallic
         bsdf.inputs["Roughness"].default_value = 1.0 - smoothness
         materials.append(mat)
-    for me, slot in meshes:
+    for me, slot, rule in meshes:
         me.materials.append(materials[slot])
         scene.collection.objects.link(bpy.data.objects.new(me.name, me))
 
@@ -645,9 +729,9 @@ def main():
     accent = tuple(float(c) for c in options.get("--accent", "1,0.55,0.1").split(","))
     if len(accent) != 3:
         raise SystemExit("--accent takes three numbers, for example 1,0.55,0.1")
-    model, muzzle = build()
-    meshes = to_meshes(model)
-    blob = pack(meshes, muzzle)
+    model, muzzle, limbs = build()
+    meshes = to_meshes(model, limbs)
+    blob = pack(meshes, muzzle, limbs)
     try:
         with open(options["--out"] + ".tmp", "wb") as f:
             f.write(blob)

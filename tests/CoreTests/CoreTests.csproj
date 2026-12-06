@@ -18,6 +18,9 @@
     <Compile Include="../../src/Net/PeerVersion.cs" Link="Core/PeerVersion.cs" />
     <Compile Include="../../src/Net/ReplyTimer.cs" Link="Core/ReplyTimer.cs" />
     <Compile Include="../../src/Players/AvatarData.cs" Link="Core/AvatarData.cs" />
+    <Compile Include="../../src/Players/FigureAnimator.cs" Link="Core/FigureAnimator.cs" />
+    <Compile Include="../../src/Players/FigureFit.cs" Link="Core/FigureFit.cs" />
+    <Compile Include="../../src/Players/FigureRig.cs" Link="Core/FigureRig.cs" />
     <Compile Include="../../src/Session/FriendLobbies.cs" Link="Core/FriendLobbies.cs" />
     <Compile Include="../../src/Session/JoinFlow.cs" Link="Core/JoinFlow.cs" />
     <Compile Include="../../src/Session/Lobby.cs" Link="Core/Lobby.cs" />

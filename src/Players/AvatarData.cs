@@ -9,8 +9,14 @@ namespace ShipbreakerCoop
     /// deflate-compressed vertex and triangle arrays scrambled with a fixed keystream). This fork's model is
     /// its own: tools/avatar/make_avatar.py generates and packs assets/Avatar.bin. The scrambling is kept from
     /// the original mod, whose licensed model could not ship as a plain model file; it lets one decoder read
-    /// both. Decoding only produces vertex, normal and index arrays for a Unity mesh.
+    /// both. Decoding only produces arrays for a Unity mesh: vertices, normals, indices, and from format version 2
+    /// the bones and which of them each vertex follows. A version 1 model has no joints: it decodes as one bone
+    /// at the origin that every vertex follows.
     /// Pure C# (no Unity calls) so it can run on a worker thread and be tested outside the game.
+    ///
+    /// Rail contract: this is the door for packed data. Anything that does not add up (sizes, indices, a bone that
+    /// hangs on a later bone, a vertex on a bone that is not there, a joint that is not a number) is refused with
+    /// an exception, and the caller draws the simple figure. Nothing is repaired: a model is whole or not used.
     /// </summary>
     internal sealed class AvatarData
     {
@@ -29,6 +35,16 @@ namespace ShipbreakerCoop
         public float[] Normals;   // xyz
         public int[][] Triangles; // per material slot
         public float[] Muzzle;    // where tool beams start (the right hand)
+        public int BoneCount;     // at least 1
+        public sbyte[] BoneParent; // the bone each bone hangs on, always an earlier one; -1 for the first, the root
+        public float[] BoneHead;  // xyz per bone, avatar space: the joint the bone turns about
+        public float[] BoneTail;  // xyz per bone: where the bone ends
+        public byte[] Bone0;      // per vertex: the two bones it follows (the same one twice for a stiff vertex)
+        public byte[] Bone1;
+        public byte[] Share0;     // per vertex: how much of it follows Bone0, out of 255; the rest follows Bone1
+        public int MuzzleBone;    // the bone the muzzle follows
+
+        private const int kMaxBones = 16;
 
         public static AvatarData Decode(byte[] blob)
         {
@@ -74,7 +90,8 @@ namespace ShipbreakerCoop
                 {
                     throw new InvalidDataException("bad avatar mesh header");
                 }
-                if (r.ReadInt32() != 1)
+                int version = r.ReadInt32();
+                if (version != 1 && version != 2)
                 {
                     throw new InvalidDataException("unsupported avatar mesh version");
                 }
@@ -127,7 +144,67 @@ namespace ShipbreakerCoop
                     d.Triangles[s] = tris;
                 }
                 d.Muzzle = new[] { r.ReadSingle(), r.ReadSingle(), r.ReadSingle() };
+                ReadJoints(r, d, version);
                 return d;
+            }
+        }
+
+        private static void ReadJoints(BinaryReader r, AvatarData d, int version)
+        {
+            int nv = d.VertexCount;
+            int bones = version == 1 ? 1 : r.ReadInt32();
+            if (bones <= 0 || bones > kMaxBones)
+            {
+                throw new InvalidDataException("bad avatar bone count");
+            }
+            d.BoneCount = bones;
+            d.BoneParent = new sbyte[bones];
+            d.BoneHead = new float[bones * 3];
+            d.BoneTail = new float[bones * 3];
+            d.Bone0 = new byte[nv];
+            d.Bone1 = new byte[nv];
+            d.Share0 = new byte[nv];
+            if (version == 1)
+            {
+                d.BoneParent[0] = -1;
+                for (int i = 0; i < nv; i++)
+                {
+                    d.Share0[i] = 255;
+                }
+                return;
+            }
+            for (int b = 0; b < bones; b++)
+            {
+                int parent = r.ReadSByte();
+                if (b == 0 ? parent != -1 : (parent < 0 || parent >= b))
+                {
+                    throw new InvalidDataException("bad avatar bone parent");
+                }
+                d.BoneParent[b] = (sbyte)parent;
+                for (int k = 0; k < 6; k++)
+                {
+                    float f = r.ReadSingle();
+                    if (float.IsNaN(f) || float.IsInfinity(f))
+                    {
+                        throw new InvalidDataException("bad avatar joint");
+                    }
+                    (k < 3 ? d.BoneHead : d.BoneTail)[b * 3 + k % 3] = f;
+                }
+            }
+            for (int i = 0; i < nv; i++)
+            {
+                d.Bone0[i] = r.ReadByte();
+                d.Bone1[i] = r.ReadByte();
+                d.Share0[i] = r.ReadByte();
+                if (d.Bone0[i] >= bones || d.Bone1[i] >= bones)
+                {
+                    throw new InvalidDataException("bad avatar vertex bone");
+                }
+            }
+            d.MuzzleBone = r.ReadByte();
+            if (d.MuzzleBone >= bones)
+            {
+                throw new InvalidDataException("bad avatar muzzle bone");
             }
         }
     }

@@ -164,7 +164,7 @@ namespace ShipbreakerCoop
 
         // Zero-width and text-direction characters, named here so the answer does not depend on the runtime's tables.
         /// <summary>
-        /// The same entries with repeats numbered ("Ann", "Ann (2)", "Ann (3)"), so that no two rows read the same.
+        /// The same entries with repeats numbered ("Ann", "Ann #2", "Ann #3"), so that no two rows read the same.
         /// A missing entry counts as an empty one. A number that is already taken is skipped.
         /// </summary>
         public static List<string> Distinct(IEnumerable<string> names)
@@ -178,13 +178,15 @@ namespace ShipbreakerCoop
                 // Ends within count + 1 tries: each try that fails is a text some earlier entry already has.
                 for (int n = 2; !taken.Add(unique); n++)
                 {
-                    unique = name + " (" + n + ")";
+                    unique = name + " #" + n;
                 }
                 result.Add(unique);
             }
             return result;
         }
 
+        // Listed by code point on purpose: the game's runtime has older character tables than the one the tests run
+        // on, so the category test below is not relied on for these.
         private static bool IsInvisible(char c)
         {
             return c == 0x00AD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF;
@@ -302,7 +304,7 @@ namespace ShipbreakerCoop
             SignTone tone;
             if (failedHooks > 0)
             {
-                tail = failedHooks + " GAME HOOKS FAILED";
+                tail = failedHooks + (failedHooks == 1 ? " GAME HOOK FAILED" : " GAME HOOKS FAILED");
                 tone = SignTone.Warn;
             }
             else if (!steamReady)

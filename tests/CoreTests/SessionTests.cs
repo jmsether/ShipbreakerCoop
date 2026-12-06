@@ -128,6 +128,10 @@ namespace ShipbreakerCoop.Tests
             Same("PLAYER", LobbyRules.ShortName("Player"), "name: a host really called Player keeps that name in the headline");
             Same("", LobbyRules.CleanText(null), "text: none given stays empty (only a name gets a stand-in)");
             Same("Connected to jam - loading ship", LobbyRules.CleanText("Connected to j\u030Ea\u0363m - loading\nship", 96), "text: a status line is cleaned like a name, with its own cap");
+            Same("AB\u00AEC", LobbyRules.CleanName("A\u00ADB\u00AEC"), "name: the soft hyphen is dropped, the sign next to it in the table is kept");
+            Same("AB", LobbyRules.CleanName("A\u0903B"), "name: a spacing combining mark is dropped");
+            Same("AB", LobbyRules.CleanName("A\u0600\u061CB"), "name: format characters outside the listed invisible ranges are dropped too");
+            Same("AB", LobbyRules.CleanName("A\u0378B"), "name: a code point that is not a character is dropped");
         }
 
         // ------------------------------------------------------------------ lobby snapshot
@@ -190,6 +194,18 @@ namespace ShipbreakerCoop.Tests
             // The host's "shift open" flag: only an explicit "0" means closed, so an older host still lets friends in.
             Check(LobbyRules.ShiftOpen("1") && LobbyRules.ShiftOpen("") && LobbyRules.ShiftOpen(null) && LobbyRules.ShiftOpen("x") && !LobbyRules.ShiftOpen("0") && !LobbyRules.ShiftOpen(" 0 "),
                   "lobby: only an explicit 0 closes the shift flag");
+
+            // The words on screen and on the wire. Other versions of the mod read the place tags, so they are fixed.
+            Same("HOSTING  1 / 4", LobbyRules.Build(true, Role.Host, true, "Ana", none, 4).Headline, "lobby: a host counts as one player before the member list has arrived");
+            Same("STARTING SESSION", LobbyRules.Build(true, Role.Host, false, "", none, 4).Headline, "lobby: headline while the lobby is being created");
+            Same("CONNECTING", LobbyRules.Build(true, Role.Client, false, "", none, 4).Headline, "lobby: headline while joining");
+            Same("NOT IN A SESSION", LobbyRules.Build(true, Role.None, false, "", none, 4).Headline, "lobby: headline while idle");
+            Same("STEAM IS NOT CONNECTED", LobbyRules.Build(false, Role.None, false, "", none, 4).Headline, "lobby: headline without Steam");
+            Same("IN CHRIS' SESSION  2 / 4", LobbyRules.Build(true, Role.Client, true, "Chris", two, 4).Headline, "lobby: a host name ending in S takes a bare apostrophe");
+            Same("away|loading|ship|", LobbyRules.PlaceTag(MemberPlace.Away) + "|" + LobbyRules.PlaceTag(MemberPlace.Loading) + "|" + LobbyRules.PlaceTag(MemberPlace.Aboard) + "|" + LobbyRules.PlaceTag(MemberPlace.Unknown),
+                 "lobby: the place tags other players read");
+            Same("not in the shift|loading|in the ship", LobbyRules.PlaceLabel(MemberPlace.Away) + "|" + LobbyRules.PlaceLabel(MemberPlace.Loading) + "|" + LobbyRules.PlaceLabel(MemberPlace.Aboard),
+                 "lobby: the place words in the member list");
         }
 
         // ------------------------------------------------------------------ top-left sign
@@ -223,6 +239,26 @@ namespace ShipbreakerCoop.Tests
 
             s = SignRules.Line("0.5.9", true, 0, Role.Client, true, new string('x', 200), 2, 4);
             Check(s.Text.Length <= 64, "sign: a long host name is capped (" + s.Text.Length + ")");
+
+            s = SignRules.Line("  0.5.9 ", true, 0, Role.None, false, "", 0, 4);
+            Same("CO-OP 0.5.9  READY", s.Text, "sign: spaces around the version are not shown");
+            s = SignRules.Line("", true, 0, Role.None, false, "", 0, 4);
+            Same("CO-OP  READY", s.Text, "sign: no version leaves no gap of its own");
+            s = SignRules.Line("0.5.9", true, 0, Role.Host, true, "Ana", 9, 4);
+            Same("CO-OP 0.5.9  HOSTING 4/4", s.Text, "sign: more players than seats is shown as full, not as 9/4");
+            s = SignRules.Line("0.5.9", true, 1, Role.None, false, "", 0, 4);
+            Same("CO-OP 0.5.9  1 GAME HOOK FAILED", s.Text, "sign: a single failed hook is warned about too");
+            Check(s.Tone == SignTone.Warn, "sign: a single failed hook warns");
+            s = SignRules.Line("0.5.9", true, 0, Role.Client, false, "", 0, 4);
+            Check(s.Tone == SignTone.Active, "sign: a join in progress is the active tone");
+
+            // The line is at most 64 characters. A host name gives way first, so the player count at the end stays.
+            string longVersion = new string('9', 30);
+            s = SignRules.Line(longVersion, true, 0, Role.Client, true, "abcdefghijklmnopqrstuvwxyz", 2, 4);
+            Same("CO-OP " + longVersion + "  WITH ABCDEFGHIJKLMNOPQ 2/4", s.Text, "sign: a host name is cut from its end to make room for the player count");
+            Check(s.Text.Length == 64, "sign: such a line is exactly as long as the cap (" + s.Text.Length + ")");
+            s = SignRules.Line(new string('9', 70), true, 0, Role.None, false, "", 0, 4);
+            Same(("CO-OP " + new string('9', 70)).Substring(0, 64), s.Text, "sign: whatever is too long is cut at 64 characters");
         }
 
         // ------------------------------------------------------------------ joining from the menu
@@ -280,7 +316,8 @@ namespace ShipbreakerCoop.Tests
                     asks++;
                 }
             }
-            Check(f.Step == JoinStep.Idle && asks > 3 && asks <= 31, "join: the return is retried a bounded number of times (" + asks + ")");
+            Check(f.Step == JoinStep.Idle && asks == JoinFlow.MaxReturnTries, "join: the return is asked for exactly " + JoinFlow.MaxReturnTries + " times, then given up (" + asks + ")");
+            Check(JoinFlow.MaxLoadTries == 3 && JoinFlow.MaxReturnTries == 30, "join: three bay loads and thirty returns are the bounds");
 
             // The load is refused (the game drops it without a word): retry a few times, then give up and say so.
             f = new JoinFlow();
@@ -338,6 +375,65 @@ namespace ShipbreakerCoop.Tests
             f = new JoinFlow();
             f.Arm(float.NaN);
             Check(f.Tick(true, true, GamePlace.FrontEnd, float.NaN) != JoinAction.ReturnToMenu, "join: NaN time is survivable");
+
+            // Times are measured from the join, on a clock that has been running for a while.
+            f = new JoinFlow();
+            f.Arm(1000f);
+            Check(f.Tick(false, false, GamePlace.FrontEnd, 1004.5f) == JoinAction.None && f.Step == JoinStep.Waiting, "join: a join gets 4.5 s to start, counted from the join");
+            Check(f.Tick(false, false, GamePlace.FrontEnd, 1005.5f) == JoinAction.None && f.Step == JoinStep.Idle, "join: and not as much as 5.5 s");
+            f = new JoinFlow();
+            f.Arm(1000f);
+            Check(f.Tick(true, true, GamePlace.FrontEnd, 1001f) == JoinAction.LoadBay, "join: late clock: the bay is asked for");
+            f.LoadResult(true, 1001f);
+            Check(f.Tick(true, true, GamePlace.FrontEnd, 1010.5f) == JoinAction.None && f.Step == JoinStep.Loading, "join: a load gets 9.5 s to leave the menus, counted from the load");
+            Check(f.Tick(true, true, GamePlace.Busy, 1030f) == JoinAction.None && f.Step == JoinStep.Loading, "join: a load that is under way is never counted as bounced, however long it takes");
+            f = new JoinFlow();
+            f.Arm(1000f);
+            f.Tick(true, true, GamePlace.FrontEnd, 1001f);
+            f.LoadResult(true, 1001f);
+            Check(f.Tick(true, true, GamePlace.FrontEnd, 1011.5f) == JoinAction.None && f.Step == JoinStep.Waiting, "join: still at the menus 10.5 s after the load: it bounced, try again");
+
+            // A refused load is tried again after a pause: not at once, and not only after the bounce time.
+            f = new JoinFlow();
+            f.Arm(0f);
+            Check(f.Tick(true, true, GamePlace.FrontEnd, 1f) == JoinAction.LoadBay, "join: first try");
+            f.LoadResult(false, 1f);
+            Check(f.Step == JoinStep.Waiting && f.Tick(true, true, GamePlace.FrontEnd, 2.5f) == JoinAction.None, "join: no second try 1.5 s after a refused load");
+            Check(f.Tick(true, true, GamePlace.FrontEnd, 3.1f) == JoinAction.LoadBay, "join: the second try comes about 2 s after the refusal");
+
+            // An answer that arrives when no load is waiting for one changes nothing.
+            f = Aboard();
+            f.LoadResult(false, 50f);
+            Check(f.Step == JoinStep.Aboard && !f.GaveUp, "join: a late 'refused' cannot knock a player who is aboard out of the flow");
+
+            // A second join with the same flow starts from nothing: the grace period, the pause and the tries are new.
+            f = new JoinFlow();
+            f.Arm(0f);
+            f.Tick(true, false, GamePlace.FrontEnd, 1f);
+            f.Tick(false, false, GamePlace.FrontEnd, 2f);
+            f.Arm(10f);
+            Check(f.Tick(false, false, GamePlace.FrontEnd, 11f) == JoinAction.None && f.Step == JoinStep.Waiting, "join: a second join gets its own moment to start");
+            f = new JoinFlow();
+            f.Arm(0f);
+            f.Tick(true, true, GamePlace.FrontEnd, 1f);
+            f.LoadResult(false, 1f);
+            f.Arm(1.5f);
+            Check(f.Tick(true, true, GamePlace.FrontEnd, 2f) == JoinAction.LoadBay, "join: a second join does not wait out the first one's retry pause");
+            f = new JoinFlow();
+            for (int round = 0; round < 2; round++)
+            {
+                f.Arm(100f * round);
+                loads = 0;
+                for (float t = 100f * round + 1f; t < 100f * round + 60f; t += 0.25f)
+                {
+                    if (f.Tick(true, true, GamePlace.FrontEnd, t) == JoinAction.LoadBay)
+                    {
+                        loads++;
+                        f.LoadResult(false, t);
+                    }
+                }
+                Check(loads == JoinFlow.MaxLoadTries && f.GaveUp, "join: round " + (round + 1) + " gets all " + JoinFlow.MaxLoadTries + " tries (" + loads + ")");
+            }
         }
 
         private static JoinFlow Aboard()
@@ -361,7 +457,8 @@ namespace ShipbreakerCoop.Tests
 
             public int Count { get { return Friends.Count; } }
             public FriendPresence Get(int index) { return Friends[index]; }
-            public string LobbyData(ulong lobby, string key) { return Data.TryGetValue(lobby + "/" + key, out string v) ? v : ""; }
+            public bool NullData; // a source that answers null instead of ""
+            public string LobbyData(ulong lobby, string key) { return Data.TryGetValue(lobby + "/" + key, out string v) ? v : (NullData ? null : ""); }
             public void RequestLobbyData(ulong lobby) { Requested.Add(lobby); }
             public int LobbyMemberCount(ulong lobby) { return Members.TryGetValue(lobby, out int n) ? n : 0; }
         }
@@ -432,7 +529,25 @@ namespace ShipbreakerCoop.Tests
             Check(FriendLobbyFinder.ParseConnect("+connect_lobby 123") == 123 && FriendLobbyFinder.ParseConnect("  +connect_lobby   42  ") == 42, "friends: connect strings parse");
             Check(FriendLobbyFinder.ParseConnect(null) == 0 && FriendLobbyFinder.ParseConnect("") == 0 && FriendLobbyFinder.ParseConnect("+connect_lobby") == 0
                   && FriendLobbyFinder.ParseConnect("+connect_lobby -5") == 0 && FriendLobbyFinder.ParseConnect("+connect 77") == 0
-                  && FriendLobbyFinder.ParseConnect("+connect_lobby 99999999999999999999999") == 0, "friends: anything else is no lobby");
+                  && FriendLobbyFinder.ParseConnect("+connect_lobby 99999999999999999999999") == 0 && FriendLobbyFinder.ParseConnect("+connect_lobby123") == 0, "friends: anything else is no lobby");
+            Check(FriendLobbyFinder.MaxFriends == 2000 && FriendLobbyFinder.MaxLobbies == 16 && FriendLobbyFinder.MaxChecks == 3, "friends: the bounds are 2000 friends, 16 lobbies, 3 looks");
+
+            var odd = new FakeFriends { NullData = true };
+            odd.Friends.Add(new FriendPresence { Id = 40, Name = "Null Ned", AppId = app, Lobby = 41 });
+            odd.Friends.Add(new FriendPresence { Id = 42, Name = "Minus Mia", AppId = app, Lobby = 43 });
+            odd.Friends.Add(new FriendPresence { Id = 44, Name = "Empty Eve", AppId = app, Lobby = 45 });
+            odd.Data["43/sbcoop"] = "6";
+            odd.Members[43] = -3;
+            odd.Data["45/sbcoop"] = "6";
+            scan = new FriendLobbyFinder(app, "6").Scan(odd);
+            Check(scan.Lobbies.Count == 3 && scan.Lobbies[0].State == HostedState.Checking, "friends: a source that answers null is read as 'not known yet'");
+            Check(scan.Lobbies[1].Players == 0, "friends: a negative player count is shown as none");
+            Check(scan.Lobbies[2].Players == 0, "friends: a lobby without a known player count shows none, not one");
+
+            var noGame = new FakeFriends();
+            noGame.Friends.Add(new FriendPresence { Id = 50, Name = "No Game", AppId = 0, Lobby = 51 });
+            noGame.Data["51/sbcoop"] = "6";
+            Check(new FriendLobbyFinder(0, "6").Scan(noGame).Lobbies.Count == 0, "friends: a finder without a game id lists nobody, least of all friends who are in no game");
 
             var many = new FakeFriends();
             for (int i = 0; i < 5000; i++)
@@ -455,9 +570,9 @@ namespace ShipbreakerCoop.Tests
             Same("A friend", new FriendLobbyFinder(app, "6").Scan(marks).Lobbies[0].Label, "friends: a friend's name with nothing printable gets the stand-in, never the lobby's own text");
 
             // Rows that would read the same are numbered, so no two buttons look alike.
-            Same("Ann|Bo|Ann (2)|Ann (3)|Bo (2)", string.Join("|", LobbyRules.Distinct(new[] { "Ann", "Bo", "Ann", "Ann", "Bo" })), "names: repeats are numbered in order");
-            Same("Ann|Ann (2)|Ann (3)", string.Join("|", LobbyRules.Distinct(new[] { "Ann", "Ann (2)", "Ann" })), "names: a number already taken is skipped");
-            Same("ann|Ann (2)", string.Join("|", LobbyRules.Distinct(new[] { "ann", "Ann" })), "names: buttons are in capitals, so two entries that differ only in case are repeats");
+            Same("Ann|Bo|Ann #2|Ann #3|Bo #2", string.Join("|", LobbyRules.Distinct(new[] { "Ann", "Bo", "Ann", "Ann", "Bo" })), "names: repeats are numbered in order");
+            Same("Ann|Ann #2|Ann #3", string.Join("|", LobbyRules.Distinct(new[] { "Ann", "Ann #2", "Ann" })), "names: a number already taken is skipped");
+            Same("ann|Ann #2", string.Join("|", LobbyRules.Distinct(new[] { "ann", "Ann" })), "names: buttons are in capitals, so two entries that differ only in case are repeats");
             Same("", string.Join("|", LobbyRules.Distinct(new string[0])), "names: nothing in, nothing out");
             Same("", string.Join("|", LobbyRules.Distinct(null)), "names: no list is an empty list");
             Same("|Player", string.Join("|", LobbyRules.Distinct(new string[] { null, "Player" })), "names: a missing entry is an empty one");

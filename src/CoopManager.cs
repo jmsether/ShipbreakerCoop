@@ -1,18 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using BBI.Unity.Game;
 using Steamworks;
 using UnityEngine;
 
 namespace ShipbreakerCoop
 {
-    internal enum Role
-    {
-        None,
-        Host,
-        Client
-    }
-
     /// <summary>Where a client is in getting the host's ship.</summary>
     internal enum WorldState
     {
@@ -75,11 +69,20 @@ namespace ShipbreakerCoop
         public InteractSync Interactions { get; private set; }
         public RemotePlayers Players { get; private set; }
         public CoopWindow Window { get; private set; }
+        public BayLoader Bay { get; private set; }
+        public JoinFlow MenuJoin { get; private set; }
+        public NativeMenus Menus { get; private set; }
 
         private readonly Dictionary<byte, string> mNames = new Dictionary<byte, string>();
         private readonly MsgWriter mW = new MsgWriter();
         private readonly List<KeyValuePair<float, string>> mToasts = new List<KeyValuePair<float, string>>();
         private CSteamID mPendingJoin = CSteamID.Nil;
+        private FriendLobbyFinder mFriends;
+        private string mLastFriendLine = string.Empty;
+        private bool mJoinGaveUpTold;
+        private MemberPlace mPublishedPlace = MemberPlace.Unknown;
+        private string mPublishedShift;
+        private float mNextPublish;
         private bool mHelloSent;
         private float mHelloTime;
         private float mLastHeardHost;
@@ -112,6 +115,9 @@ namespace ShipbreakerCoop
             Interactions = new InteractSync(this);
             Players = new RemotePlayers(this);
             Window = new CoopWindow(this);
+            Bay = new BayLoader();
+            MenuJoin = new JoinFlow();
+            Menus = new NativeMenus(this);
         }
 
         private void Start()
@@ -176,6 +182,7 @@ namespace ShipbreakerCoop
         private void Update()
         {
             Safe(Window.Update, "window");
+            Safe(Menus.Tick, "menus");
             Safe(TickUpdater, "updater");
             Net.TryInit();
             if (!Net.Initialized)
@@ -197,6 +204,9 @@ namespace ShipbreakerCoop
 
             Net.Poll();
             Safe(TickSession, "session");
+            KeepWorldRunning();
+            Safe(TickMenuJoin, "menu join");
+            Safe(PublishPresence, "presence");
             Safe(Ship.Tick, "ship");
             Safe(Events.Tick, "events");
             Safe(Poses.Tick, "poses");
@@ -346,12 +356,26 @@ namespace ShipbreakerCoop
                     Leave("Host timed out");
                     return;
                 }
-                Status = "Connected to " + HostPeer.Name + " - " + DescribeWorld(MyWorld);
+                Status = "Connected to " + HostPeer.Name + " - " + DescribeJoin();
             }
             else
             {
                 Status = "Not connected";
             }
+        }
+
+        /// <summary>Where a connected friend stands. A join from the menus needs nothing from the player.</summary>
+        private string DescribeJoin()
+        {
+            if (MyWorld == WorldState.NotReady && MenuJoin.Step == JoinStep.Waiting)
+            {
+                return "waiting for the host to start a shift";
+            }
+            if (MyWorld == WorldState.NotReady && MenuJoin.Step == JoinStep.Loading)
+            {
+                return "opening a bay";
+            }
+            return DescribeWorld(MyWorld);
         }
 
         public static string DescribeWorld(WorldState s)
@@ -383,6 +407,7 @@ namespace ShipbreakerCoop
             }
             Saves.SaveBackup.BeforeSession("hosting co-op");
             Ship.Reset(); // start from a clean slate even if an earlier attempt to host failed half way
+            MenuJoin.Disarm();
             Role = Role.Host;
             MyIndex = 0;
             mNames.Clear();
@@ -396,6 +421,138 @@ namespace ShipbreakerCoop
             mPendingJoin = lobby;
         }
 
+        /// <summary>
+        /// A pause menu must not freeze a world that others are in. Called when the game changes state and every
+        /// frame, because the connection can also begin while a pause menu is already open (hosting from it, or a
+        /// friend arriving while the host waits there).
+        /// </summary>
+        public void KeepWorldRunning()
+        {
+            if (IsConnected && CoopPlugin.KeepWorldRunningWhenPaused.Value && GameSession.CurrentGameState == GameSession.GameState.Paused && Time.timeScale == 0f)
+            {
+                Time.timeScale = 1f;
+            }
+        }
+
+        // ------------------------------------------------------------------ what the menus show and do
+
+        /// <summary>
+        /// A snapshot of the session for the menus. Cheap: a handful of reads from Steam's local cache. Names are
+        /// cleaned here (for the font that will draw them, when its test is given), so the menus show them as they are.
+        /// </summary>
+        public LobbyView Lobby(Func<char, bool> drawable = null)
+        {
+            var members = new List<LobbyMember>();
+            bool inLobby = Role != Role.None && Net.LobbyId.IsValid();
+            CSteamID owner = inLobby ? Net.LobbyOwner : CSteamID.Nil;
+            if (inLobby)
+            {
+                CSteamID me = Net.Me;
+                foreach (CSteamID id in Net.GetLobbyMembers())
+                {
+                    var m = new LobbyMember { Id = id.m_SteamID, Name = LobbyRules.CleanName(Net.NameOf(id), drawable: drawable), IsHost = id == owner, IsSelf = id == me, Place = LobbyRules.ParsePlace(Net.GetMemberData(id, LobbyRules.PlaceKey)) };
+                    members.Insert(m.IsHost ? 0 : members.Count, m);
+                }
+            }
+            bool established = Role == Role.Host ? inLobby : (HostPeer != null && HostPeer.Handshaken);
+            int limit = Net.MemberLimit;
+            return LobbyRules.Build(Net.Initialized, Role, established, inLobby ? LobbyRules.CleanName(Net.NameOf(owner), drawable: drawable) : string.Empty, members, limit > 0 ? limit : CoopPlugin.MaxPlayers.Value);
+        }
+
+        /// <summary>The friends hosting a session right now. Finding none is normal; the counts are logged when they change.</summary>
+        public FriendScan ScanFriends()
+        {
+            if (!Net.Initialized)
+            {
+                return new FriendScan();
+            }
+            if (mFriends == null)
+            {
+                mFriends = new FriendLobbyFinder(Net.AppId, CoopPlugin.ProtocolVersion.ToString());
+            }
+            FriendScan scan = mFriends.Scan(Net);
+            string line = scan.Friends + " friends, " + scan.InGame + " in this game, " + scan.WithLobby + " in a lobby, " + scan.Lobbies.Count + " listed";
+            if (line != mLastFriendLine)
+            {
+                mLastFriendLine = line;
+                CoopPlugin.Log.LogInfo("Join friend: " + line + ".");
+            }
+            return scan;
+        }
+
+        /// <summary>The menus' Join. Offered only while idle, so it never ends a session as a side effect.</summary>
+        public void JoinFromMenu(ulong lobby)
+        {
+            if (Role == Role.None && Net.Initialized)
+            {
+                RequestJoin(new CSteamID(lobby));
+            }
+        }
+
+        private void TickMenuJoin()
+        {
+            Bay.Tick();
+            bool connected = Role == Role.Client;
+            bool shiftOpen = connected && HostPeer != null && HostPeer.Handshaken && LobbyRules.ShiftOpen(Net.GetLobbyData(LobbyRules.ShiftKey));
+            float now = Time.unscaledTime;
+            switch (MenuJoin.Tick(connected, shiftOpen, Bay.Place, now))
+            {
+                case JoinAction.LoadBay:
+                    MenuJoin.LoadResult(Bay.TryLoadBay(), now);
+                    break;
+                case JoinAction.ReturnToMenu:
+                    Bay.TryReturnToMenu();
+                    break;
+                case JoinAction.LeaveSession:
+                    Leave("Back at the main menu");
+                    Notify("You left the co-op session.");
+                    break;
+            }
+            if (MenuJoin.GaveUp != mJoinGaveUpTold)
+            {
+                mJoinGaveUpTold = MenuJoin.GaveUp;
+                if (mJoinGaveUpTold)
+                {
+                    Notify("Couldn't open a bay for you. Start Free Play from the main menu to join the ship.");
+                }
+            }
+        }
+
+        /// <summary>Tells the lobby where this player is and, as host, whether a shift is open. Only on change.</summary>
+        private void PublishPresence()
+        {
+            if (Role == Role.None || !Net.LobbyId.IsValid())
+            {
+                mPublishedPlace = MemberPlace.Unknown;
+                mPublishedShift = null;
+                return;
+            }
+            if (Time.unscaledTime < mNextPublish)
+            {
+                return;
+            }
+            mNextPublish = Time.unscaledTime + 0.5f;
+            GamePlace where = Bay.Place;
+            bool inBay = where == GamePlace.Level && GameInfo.InBay;
+            bool loading = where == GamePlace.Busy || (IsClient && (MyWorld == WorldState.Receiving || MyWorld == WorldState.Loading));
+            bool shared = IsHost ? NetRegistry.Active : MyWorld == WorldState.Synced;
+            MemberPlace place = LobbyRules.LocalPlace(inBay, loading, shared);
+            if (place != mPublishedPlace)
+            {
+                mPublishedPlace = place;
+                Net.SetMemberData(LobbyRules.PlaceKey, LobbyRules.PlaceTag(place));
+            }
+            if (IsHost)
+            {
+                string shift = Ship.HostShiftOpen ? "1" : "0";
+                if (shift != mPublishedShift)
+                {
+                    mPublishedShift = shift;
+                    Net.SetLobbyData(LobbyRules.ShiftKey, shift);
+                }
+            }
+        }
+
         private void DoJoin(CSteamID lobby)
         {
             if (Role == Role.Host && Net.LobbyId == lobby)
@@ -407,6 +564,13 @@ namespace ShipbreakerCoop
                 Leave("Joining another session");
             }
             Saves.SaveBackup.BeforeSession("joining co-op");
+            if (Bay.Place != GamePlace.Level)
+            {
+                // Joined from the menus (or while the game was still starting): take this player into the ship
+                // once the host has a shift open. A join from inside a level stays where it is, as before.
+                Bay.Prepare();
+                MenuJoin.Arm(Time.unscaledTime);
+            }
             Role = Role.Client;
             MyWorld = WorldState.NotReady;
             HostPeer = null;

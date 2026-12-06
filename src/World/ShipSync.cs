@@ -179,6 +179,9 @@ namespace ShipbreakerCoop
         /// the last ship can still be loaded in the background; friends wait for the next shift instead of being
         /// kept on (or sent) that one. Pausing, cutscenes and the death screen don't change the answer.
         /// </summary>
+        /// <summary>The host's last answer to "is a shift open that friends may join?" (kept current by HostTick).</summary>
+        public bool HostShiftOpen => mShiftKnown && mShiftOpen && HostSessionAllowed(out _);
+
         private bool HostInShift()
         {
             switch (GameSession.CurrentGameState)

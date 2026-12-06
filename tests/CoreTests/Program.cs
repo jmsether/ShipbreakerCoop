@@ -38,6 +38,7 @@ namespace ShipbreakerCoop.Tests
             AvatarTests();
             PeerVersionTests();
             UpdateTests();
+            SessionTests();
             Console.WriteLine(sFailed == 0 ? "ALL OK (" + sChecks + " checks)" : sFailed + " of " + sChecks + " checks FAILED");
             return sFailed;
         }

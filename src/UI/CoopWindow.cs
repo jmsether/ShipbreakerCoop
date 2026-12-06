@@ -16,13 +16,10 @@ namespace ShipbreakerCoop
         private bool mBlockedInput;
         private CursorLockMode mPrevLock;
         private bool mPrevVisible;
-        private GUIStyle mHud;
         private GUIStyle mToast;
         private GUIStyle mSmall;
         private GUIStyle mWarning;
         private readonly GUIContent mToastText = new GUIContent();
-        private const string kVersionHud = "Mod versions differ - details in the co-op window";
-        private const string kRestartHud = "A mod update was installed - restart the game to use it";
 
         public CoopWindow(CoopManager mgr)
         {
@@ -30,6 +27,11 @@ namespace ShipbreakerCoop
         }
 
         public bool Visible => mVisible;
+
+        public void Show()
+        {
+            SetVisible(true);
+        }
 
         public void Update()
         {
@@ -92,12 +94,10 @@ namespace ShipbreakerCoop
 
         private void EnsureStyles()
         {
-            if (mHud != null)
+            if (mToast != null)
             {
                 return;
             }
-            mHud = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold };
-            mHud.normal.textColor = new Color(1f, 0.75f, 0.3f);
             mToast = new GUIStyle(GUI.skin.box) { fontSize = 14, alignment = TextAnchor.MiddleLeft, wordWrap = true };
             mToast.normal.textColor = Color.white;
             mToast.padding = new RectOffset(10, 10, 6, 6);
@@ -110,35 +110,10 @@ namespace ShipbreakerCoop
         public void Draw()
         {
             EnsureStyles();
-            DrawHud();
             DrawToasts();
             if (mVisible)
             {
                 mRect = GUILayout.Window(kWindowId, mRect, DrawWindow, CoopPlugin.Name + " " + CoopPlugin.Version, GUILayout.Width(440f));
-            }
-        }
-
-        private void DrawHud()
-        {
-            if (!CoopPlugin.ShowHud.Value || mMgr.Role == Role.None)
-            {
-                return;
-            }
-            string text = "CO-OP  " + mMgr.Status + "   [" + CoopPlugin.MenuKey.Value + "]";
-            if (CareerSync.ClientActive && !string.IsNullOrEmpty(mMgr.Career.HostMoneyText))
-            {
-                text += "     Host's account - " + mMgr.Career.HostMoneyText;
-            }
-            GUI.Label(new Rect(12f, 8f, 900f, 22f), text, mHud);
-            float y = 28f;
-            if (mMgr.VersionReminder.Length > 0)
-            {
-                GUI.Label(new Rect(12f, y, 900f, 22f), kVersionHud, mHud); // toasts fade; this stays while it is true, and the window says who
-                y += 20f;
-            }
-            if (SelfUpdate.RestartVersion.Length > 0)
-            {
-                GUI.Label(new Rect(12f, y, 900f, 22f), kRestartHud, mHud);
             }
         }
 
@@ -209,7 +184,7 @@ namespace ShipbreakerCoop
                 GUILayout.Label(why, mSmall);
             }
             GUILayout.Space(6f);
-            GUILayout.Label("Joining: start Free Play first (any ship), then accept your friend's Steam invite. The host's ship replaces yours automatically.", mSmall);
+            GUILayout.Label("Joining: accept your friend's Steam invite, or pick JOIN FRIEND in the game's menu. From the menus the game opens a bay for you once the host has a shift open; the host's ship then replaces yours.", mSmall);
         }
 
         private void DrawHost()
@@ -271,8 +246,9 @@ namespace ShipbreakerCoop
                 mMgr.Leave("Player left");
             }
             GUILayout.EndHorizontal();
-            if (!GameInfo.IsFreePlay || !GameInfo.InBay)
+            if ((!GameInfo.IsFreePlay || !GameInfo.InBay) && mMgr.MenuJoin.Step == JoinStep.Idle)
             {
+                // Not shown to a player the menu join is about to take there by itself.
                 GUILayout.Label("To join the host's ship, load into Free Play (any ship). Your career save is never touched.", mSmall);
             }
         }

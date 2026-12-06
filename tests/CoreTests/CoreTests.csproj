@@ -17,6 +17,9 @@
     <Compile Include="../../src/Net/PeerVersion.cs" Link="Core/PeerVersion.cs" />
     <Compile Include="../../src/Net/ReplyTimer.cs" Link="Core/ReplyTimer.cs" />
     <Compile Include="../../src/Players/AvatarData.cs" Link="Core/AvatarData.cs" />
+    <Compile Include="../../src/Session/FriendLobbies.cs" Link="Core/FriendLobbies.cs" />
+    <Compile Include="../../src/Session/JoinFlow.cs" Link="Core/JoinFlow.cs" />
+    <Compile Include="../../src/Session/Lobby.cs" Link="Core/Lobby.cs" />
     <Compile Include="../../src/World/SyncRails.cs" Link="Core/SyncRails.cs" />
     <Compile Include="../../src/Update/MiniJson.cs" Link="Core/MiniJson.cs" />
     <Compile Include="../../src/Update/UpdateRules.cs" Link="Core/UpdateRules.cs" />

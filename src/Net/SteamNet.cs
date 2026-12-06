@@ -10,7 +10,7 @@ namespace ShipbreakerCoop
     /// Steam lobby + classic Steam P2P transport. Steam relays traffic, so nobody needs to open ports.
     /// Callbacks are dispatched by the game's own SteamManager (it calls SteamAPI.RunCallbacks every frame).
     /// </summary>
-    internal sealed class SteamNet
+    internal sealed class SteamNet : IFriendSource
     {
         private const string kLobbyKey = "sbcoop";
 
@@ -192,6 +192,72 @@ namespace ShipbreakerCoop
                 return "?";
             }
             return id == Me ? MyName : SteamFriends.GetFriendPersonaName(id);
+        }
+
+        // ---- what the menus show about the lobby. Steam's lobby data, never part of the mod's own messages. ----
+
+        public uint AppId => Initialized ? SteamUtils.GetAppID().m_AppId : 0;
+        public int MemberLimit => Initialized && LobbyId.IsValid() ? SteamMatchmaking.GetLobbyMemberLimit(LobbyId) : 0;
+
+        /// <summary>Sets a value on our lobby. Only the lobby's owner may; anyone else's call does nothing.</summary>
+        public void SetLobbyData(string key, string value)
+        {
+            if (Initialized && LobbyId.IsValid() && LobbyOwner == Me)
+            {
+                SteamMatchmaking.SetLobbyData(LobbyId, key, value ?? string.Empty);
+            }
+        }
+
+        public string GetLobbyData(string key)
+        {
+            return Initialized && LobbyId.IsValid() ? SteamMatchmaking.GetLobbyData(LobbyId, key) ?? string.Empty : string.Empty;
+        }
+
+        /// <summary>Sets a value about ourselves that every lobby member can read.</summary>
+        public void SetMemberData(string key, string value)
+        {
+            if (Initialized && LobbyId.IsValid())
+            {
+                SteamMatchmaking.SetLobbyMemberData(LobbyId, key, value ?? string.Empty);
+            }
+        }
+
+        public string GetMemberData(CSteamID member, string key)
+        {
+            return Initialized && LobbyId.IsValid() ? SteamMatchmaking.GetLobbyMemberData(LobbyId, member, key) ?? string.Empty : string.Empty;
+        }
+
+        // ---- IFriendSource: which friends are in a lobby of this game. Reads Steam's local cache only. ----
+
+        int IFriendSource.Count => Initialized ? SteamFriends.GetFriendCount(EFriendFlags.k_EFriendFlagImmediate) : 0;
+
+        FriendPresence IFriendSource.Get(int index)
+        {
+            CSteamID id = SteamFriends.GetFriendByIndex(index, EFriendFlags.k_EFriendFlagImmediate);
+            var p = new FriendPresence { Id = id.m_SteamID };
+            if (SteamFriends.GetFriendGamePlayed(id, out FriendGameInfo_t game))
+            {
+                p.AppId = game.m_gameID.AppID().m_AppId;
+                p.Lobby = game.m_steamIDLobby.IsValid() ? game.m_steamIDLobby.m_SteamID : 0;
+                p.Name = SteamFriends.GetFriendPersonaName(id);
+                p.Connect = SteamFriends.GetFriendRichPresence(id, "connect");
+            }
+            return p;
+        }
+
+        string IFriendSource.LobbyData(ulong lobby, string key)
+        {
+            return SteamMatchmaking.GetLobbyData(new CSteamID(lobby), key) ?? string.Empty;
+        }
+
+        void IFriendSource.RequestLobbyData(ulong lobby)
+        {
+            SteamMatchmaking.RequestLobbyData(new CSteamID(lobby));
+        }
+
+        int IFriendSource.LobbyMemberCount(ulong lobby)
+        {
+            return SteamMatchmaking.GetNumLobbyMembers(new CSteamID(lobby));
         }
 
         public bool Send(CSteamID to, byte[] data, int length, bool reliable)

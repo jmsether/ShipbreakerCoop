@@ -13,6 +13,9 @@ namespace ShipbreakerCoop
     /// </summary>
     internal static class Patches
     {
+        /// <summary>How many game hooks could not be applied at start; the corner sign shows it when not zero.</summary>
+        public static int FailedHooks { get; private set; }
+
         public static void ApplyAll(Harmony h)
         {
             int ok = 0;
@@ -74,6 +77,7 @@ namespace ShipbreakerCoop
             // Don't freeze the shared world when someone opens the pause menu.
             Count(Patch(h, typeof(GameSession), "UpdateCurrentGameState", postfix: nameof(GameStatePostfix)));
 
+            FailedHooks = failed;
             CoopPlugin.Log.LogInfo($"Applied {ok} game hooks" + (failed > 0 ? $", {failed} FAILED (see warnings above)" : "."));
         }
 
@@ -429,15 +433,7 @@ namespace ShipbreakerCoop
         {
             try
             {
-                CoopManager mgr = CoopManager.Instance;
-                if (mgr == null || !mgr.IsConnected || !CoopPlugin.KeepWorldRunningWhenPaused.Value)
-                {
-                    return;
-                }
-                if (GameSession.CurrentGameState == GameSession.GameState.Paused && Time.timeScale == 0f)
-                {
-                    Time.timeScale = 1f;
-                }
+                CoopManager.Instance?.KeepWorldRunning();
             }
             catch (Exception ex)
             {

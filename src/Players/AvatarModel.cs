@@ -8,9 +8,10 @@ using UnityEngine.Rendering;
 namespace ShipbreakerCoop
 {
     /// <summary>
-    /// The astronaut that represents other players. The mesh is embedded in the mod (see
-    /// AvatarData) and coloured with plain materials: white suit, dark visor, and accents in each
-    /// player's colour. Falls back to the simple figure if anything goes wrong.
+    /// The astronaut that represents other players. The mesh and its joints are embedded in the mod
+    /// (see AvatarData); the mesh is skinned to the bones of an AvatarBody and coloured with plain
+    /// materials: white suit, dark visor, and accents in each player's colour. Falls back to the
+    /// simple figure if anything goes wrong.
     /// </summary>
     internal static class AvatarModel
     {
@@ -45,8 +46,12 @@ namespace ShipbreakerCoop
             new SlotLook(0.30f, 0.30f, 0.32f, 0.1f, 0.30f),  // hoses
         };
 
+        // Around the body bone, wide enough for any pose: the renderer is not asked to work this out each frame.
+        private static readonly Bounds kBounds = new Bounds(new Vector3(0f, -0.75f, 0.1f), new Vector3(2.6f, 2.8f, 2.8f));
+
         private static LoadState sState;
         private static Mesh sMesh;
+        private static AvatarData sData;
         private static Material[] sShared;
         private static Vector3 sMuzzle;
         private static string sStatus = "not loaded yet";
@@ -57,17 +62,16 @@ namespace ShipbreakerCoop
         /// <summary>Wanted and not known to be broken.</summary>
         public static bool Usable => Wanted && sState != LoadState.Failed;
 
-        public static Vector3 Muzzle => sMuzzle;
-
         public static string Status => Wanted ? sStatus : "off";
 
         /// <summary>Creates an astronaut under parent in the given colour, or returns null (use the simple figure).</summary>
-        public static GameObject TryBuild(Color color, Transform parent)
+        public static AvatarBody TryBuild(Color color, Transform parent)
         {
             if (!Usable)
             {
                 return null;
             }
+            AvatarBody body = null;
             try
             {
                 if (!AvatarMaterials.HasTemplate)
@@ -98,17 +102,27 @@ namespace ShipbreakerCoop
                 {
                     mats[i] = i == AvatarData.SlotAccent ? accent : sShared[i];
                 }
-                var go = new GameObject("CoopAstronaut");
-                go.transform.SetParent(parent, false);
-                go.AddComponent<MeshFilter>().sharedMesh = sMesh;
-                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                body = new AvatarBody("CoopAstronaut", parent, sMuzzle, sData);
+                var skin = new GameObject("Skin");
+                skin.transform.SetParent(body.Slide, false);
+                SkinnedMeshRenderer mr = skin.AddComponent<SkinnedMeshRenderer>();
+                mr.sharedMesh = sMesh;
+                mr.bones = body.Bones;
+                mr.rootBone = body.Bones[0];
+                mr.localBounds = kBounds;
+                mr.updateWhenOffscreen = false;
+                mr.quality = SkinQuality.Bone2;
                 mr.sharedMaterials = mats;
                 mr.shadowCastingMode = ShadowCastingMode.On;
                 mr.receiveShadows = true;
-                return go;
+                return body;
             }
             catch (Exception ex)
             {
+                if (body != null)
+                {
+                    UnityEngine.Object.Destroy(body.Root);
+                }
                 Fail("couldn't create the astronaut: " + ex.Message);
                 return null;
             }
@@ -169,8 +183,30 @@ namespace ShipbreakerCoop
             {
                 mesh.SetTriangles(d.Triangles[s], s, false);
             }
+            // Each point follows one or two bones; the engine wants the heavier one first. A bone's rest place is its
+            // joint, unturned, so the mesh is taken into a bone's own space by moving the joint to the origin.
+            var weights = new BoneWeight[nv];
+            for (int i = 0; i < nv; i++)
+            {
+                float share = d.Share0[i] / 255f;
+                bool first = share >= 0.5f;
+                weights[i] = new BoneWeight
+                {
+                    boneIndex0 = first ? d.Bone0[i] : d.Bone1[i],
+                    weight0 = first ? share : 1f - share,
+                    boneIndex1 = first ? d.Bone1[i] : d.Bone0[i],
+                    weight1 = first ? 1f - share : share
+                };
+            }
+            var rest = new Matrix4x4[d.BoneCount];
+            for (int b = 0; b < rest.Length; b++)
+            {
+                rest[b] = Matrix4x4.Translate(-new Vector3(d.BoneHead[b * 3], d.BoneHead[b * 3 + 1], d.BoneHead[b * 3 + 2]));
+            }
+            mesh.boneWeights = weights;
+            mesh.bindposes = rest;
             mesh.RecalculateBounds();
-            mesh.UploadMeshData(true);
+            mesh.UploadMeshData(false);
 
             var shared = new Material[d.Triangles.Length];
             for (int i = 0; i < shared.Length; i++)
@@ -182,11 +218,12 @@ namespace ShipbreakerCoop
                 }
             }
             sMesh = mesh;
+            sData = d;
             sShared = shared;
             sMuzzle = new Vector3(d.Muzzle[0], d.Muzzle[1], d.Muzzle[2]);
             sState = LoadState.Ready;
             sStatus = "ready";
-            CoopPlugin.Log.LogInfo($"Astronaut model ready ({nv} vertices).");
+            CoopPlugin.Log.LogInfo($"Astronaut model ready ({nv} vertices, {d.BoneCount} bones).");
         }
 
         private static Material MakeMaterial(string name, SlotLook look)

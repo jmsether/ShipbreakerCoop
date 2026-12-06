@@ -81,16 +81,20 @@ namespace ShipbreakerCoop
         private const byte kSplitShot = 8;
         private const int kMaxTethers = 8;
         private const float kShotDuration = 0.35f;
+        private const float kTagAboveEyes = 0.45f;
         private static readonly Vector3 kPrimitiveMuzzle = new Vector3(0.18f, -0.28f, 0.45f);
 
         private sealed class Avatar
         {
-            public byte Index;
+            public readonly byte Index;
+            public readonly FigureAnimator Animator;
             public GameObject Root;
-            public GameObject Body;
+            public AvatarBody Body;
             public bool BodyIsShared;
             public float NextBodyCheck;
-            public Vector3 Muzzle = kPrimitiveMuzzle;
+            public bool Restart = true; // the figure was not on screen until now: its movement starts over
+            public float NextPose;      // posing waits until then after it failed
+            public float Slide = FigureFit.DefaultSlide;
             public Vector3 Pos;
             public Quaternion Rot = Quaternion.identity;
             public Vector3 TargetPos;
@@ -115,6 +119,15 @@ namespace ShipbreakerCoop
             public readonly List<RopeVisual> TetherRopes = new List<RopeVisual>();
             public readonly FxHandle StingerFx = new FxHandle();
             public readonly FxHandle CutFx = new FxHandle();
+
+            public Avatar(byte index)
+            {
+                Index = index;
+                Animator = new FigureAnimator(index);
+            }
+
+            /// <summary>The body, unless there is none or the engine has taken its objects away.</summary>
+            public AvatarBody LiveBody => Body != null && Body.Root != null ? Body : null;
         }
 
         private static readonly Color[] kColors =
@@ -132,6 +145,7 @@ namespace ShipbreakerCoop
         private readonly CoopManager mMgr;
         private readonly MsgWriter mW = new MsgWriter();
         private readonly Dictionary<byte, Avatar> mAvatars = new Dictionary<byte, Avatar>();
+        private readonly FigureProbe mProbe = new FigureProbe();
         private float mNextSend;
         private GameObject mRoot;
         private GUIStyle mTagStyle;
@@ -486,7 +500,7 @@ namespace ShipbreakerCoop
             }
             if (!mAvatars.TryGetValue(index, out Avatar a))
             {
-                a = new Avatar { Index = index };
+                a = new Avatar(index);
                 mAvatars[index] = a;
             }
             a.Flags = flags;
@@ -547,6 +561,7 @@ namespace ShipbreakerCoop
                     a.Root.SetActive(true);
                     a.Pos = a.TargetPos;
                     a.Rot = a.TargetRot;
+                    a.Restart = true;
                 }
                 a.Pos = Vector3.Lerp(a.Pos, a.TargetPos, k);
                 a.Rot = Quaternion.Slerp(a.Rot, a.TargetRot, k);
@@ -559,6 +574,16 @@ namespace ShipbreakerCoop
                 {
                     CoopPlugin.Log.LogError("Avatar body error: " + ex);
                     a.NextBodyCheck = Time.unscaledTime + 5f;
+                }
+                try
+                {
+                    PoseFigure(a, dt);
+                }
+                catch (Exception ex)
+                {
+                    // The figure stays as it last stood and is tried again after a wait: one line per try.
+                    CoopPlugin.Log.LogError("Avatar pose error: " + ex);
+                    a.NextPose = Time.unscaledTime + 5f;
                 }
                 try
                 {
@@ -584,10 +609,40 @@ namespace ShipbreakerCoop
             a.CutFx.Stop();
         }
 
+        /// <summary>Fits the figure into the room around the player and moves it: see FigureFit and FigureAnimator.</summary>
+        private void PoseFigure(Avatar a, float dt)
+        {
+            AvatarBody body = a.LiveBody;
+            if (body == null || Time.unscaledTime < a.NextPose)
+            {
+                return; // nothing to pose yet; the restart waits for it
+            }
+            mProbe.Measure(a.Pos, a.Rot * Vector3.up, out float roomUp, out float roomDown);
+            FigurePose pose = a.Animator.Step(new FigureInput
+            {
+                X = a.Pos.x,
+                Y = a.Pos.y,
+                Z = a.Pos.z,
+                Qx = a.Rot.x,
+                Qy = a.Rot.y,
+                Qz = a.Rot.z,
+                Qw = a.Rot.w,
+                RoomUp = roomUp,
+                RoomDown = roomDown,
+                ToolActive = (a.Flags & (kGrappling | kStinger)) != 0 || Time.unscaledTime - a.ShotStart < kShotDuration,
+                Dt = dt,
+                Restart = a.Restart
+            });
+            a.Restart = false;
+            a.Slide = pose.Slide;
+            body.Apply(pose);
+        }
+
         private void UpdateTools(Avatar a)
         {
             Transform root = a.Root.transform;
-            Vector3 muzzle = root.TransformPoint(a.Muzzle);
+            AvatarBody body = a.LiveBody;
+            Vector3 muzzle = body != null ? body.Muzzle.position : root.TransformPoint(kPrimitiveMuzzle);
             Vector3 forward = root.forward;
 
             // Grapple rope
@@ -670,6 +725,7 @@ namespace ShipbreakerCoop
             root.transform.SetParent(mRoot.transform, false);
             a.Root = root;
             a.NextBodyCheck = 0f;
+            a.Restart = true;
 
             a.GrappleRope = new RopeVisual("CoopGrapple", VisualAssets.GrappleLines, c, mRoot.transform);
             a.StingerBeam = new BeamVisual("CoopStinger", VisualAssets.StingerMaterial, VisualAssets.StingerStartWidth, VisualAssets.StingerEndWidth, c, mRoot.transform);
@@ -684,7 +740,7 @@ namespace ShipbreakerCoop
         private static void EnsureBody(Avatar a)
         {
             bool wantModel = AvatarModel.Usable;
-            if (a.Body != null && a.BodyIsShared == wantModel)
+            if (a.LiveBody != null && a.BodyIsShared == wantModel)
             {
                 return;
             }
@@ -696,36 +752,36 @@ namespace ShipbreakerCoop
             a.NextBodyCheck = Time.unscaledTime + 0.5f;
             if (wantModel)
             {
-                GameObject model = AvatarModel.TryBuild(ColorFor(a.Index), a.Root.transform);
+                AvatarBody model = AvatarModel.TryBuild(ColorFor(a.Index), a.Root.transform);
                 if (model != null)
                 {
                     DestroyBody(a);
                     a.Body = model;
                     a.BodyIsShared = true;
-                    a.Muzzle = AvatarModel.Muzzle;
                     return;
                 }
             }
-            if (a.Body == null || a.BodyIsShared)
+            if (a.LiveBody == null || a.BodyIsShared)
             {
                 DestroyBody(a);
-                a.Body = BuildFigure(a.Root, ColorFor(a.Index));
+                a.Body = BuildFigure(a.Root.transform, ColorFor(a.Index));
                 a.BodyIsShared = false;
-                a.Muzzle = kPrimitiveMuzzle;
             }
         }
 
         private static void DestroyBody(Avatar a)
         {
-            if (a.Body == null)
+            GameObject body = a.Body?.Root;
+            a.Body = null;
+            if (body == null)
             {
-                return;
+                return; // none, or already gone with its parent
             }
             if (!a.BodyIsShared)
             {
                 // The simple figure's materials are its own; a shared body's are cached elsewhere.
                 var mats = new HashSet<Material>();
-                foreach (Renderer r in a.Body.GetComponentsInChildren<Renderer>(true))
+                foreach (Renderer r in body.GetComponentsInChildren<Renderer>(true))
                 {
                     if (r.sharedMaterial != null)
                     {
@@ -737,19 +793,18 @@ namespace ShipbreakerCoop
                     UnityEngine.Object.Destroy(m);
                 }
             }
-            UnityEngine.Object.Destroy(a.Body);
-            a.Body = null;
+            UnityEngine.Object.Destroy(body);
         }
 
-        /// <summary>The simple stand-in figure made of primitives.</summary>
-        private static GameObject BuildFigure(GameObject root, Color c)
+        /// <summary>The simple stand-in figure made of primitives: it has no joints, so it only slides and leans.</summary>
+        private static AvatarBody BuildFigure(Transform root, Color c)
         {
             Material suit = AvatarMaterials.Make(c);
             Material dark = AvatarMaterials.Make(new Color(0.08f, 0.09f, 0.11f));
-            var fig = new GameObject("Figure");
+            var body = new AvatarBody("Figure", root, kPrimitiveMuzzle, null);
+            GameObject fig = body.Slide.gameObject;
             try
             {
-                fig.transform.SetParent(root.transform, false);
                 Part(fig, PrimitiveType.Sphere, new Vector3(0f, -0.02f, 0f), new Vector3(0.48f, 0.48f, 0.48f), suit);
                 Part(fig, PrimitiveType.Cube, new Vector3(0f, 0.0f, 0.2f), new Vector3(0.34f, 0.18f, 0.12f), dark);
                 Part(fig, PrimitiveType.Capsule, new Vector3(0f, -0.72f, -0.02f), new Vector3(0.55f, 0.5f, 0.42f), suit);
@@ -759,11 +814,11 @@ namespace ShipbreakerCoop
                 Part(fig, PrimitiveType.Capsule, new Vector3(-0.36f, -0.7f, 0.05f), new Vector3(0.16f, 0.32f, 0.16f), suit);
                 Part(fig, PrimitiveType.Capsule, new Vector3(0.36f, -0.7f, 0.05f), new Vector3(0.16f, 0.32f, 0.16f), suit);
                 Part(fig, PrimitiveType.Cube, new Vector3(0.18f, -0.28f, 0.28f), new Vector3(0.1f, 0.12f, 0.3f), dark);
-                return fig;
+                return body;
             }
             catch (Exception)
             {
-                UnityEngine.Object.Destroy(fig);
+                UnityEngine.Object.Destroy(body.Root);
                 if (suit != null)
                 {
                     UnityEngine.Object.Destroy(suit);
@@ -825,7 +880,7 @@ namespace ShipbreakerCoop
                 {
                     continue;
                 }
-                Vector3 head = a.Pos + a.Rot * new Vector3(0f, 0.45f, 0f);
+                Vector3 head = a.Pos + a.Rot * new Vector3(0f, a.Slide + kTagAboveEyes, 0f);
                 Vector3 sp = cam.WorldToScreenPoint(head);
                 if (sp.z <= 0.1f)
                 {

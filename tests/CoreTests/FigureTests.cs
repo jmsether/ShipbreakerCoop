@@ -151,6 +151,20 @@ namespace ShipbreakerCoop.Tests
             }
         }
 
+        /// <summary>Why a model is refused; empty when it loads.</summary>
+        private static string Refusal(byte[] blob)
+        {
+            try
+            {
+                AvatarData.Decode(blob);
+                return string.Empty;
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
         private static void FigureDataTests()
         {
             // A model from before there were joints is one stiff piece: a single bone that everything follows.
@@ -187,19 +201,19 @@ namespace ShipbreakerCoop.Tests
                 Check(!new FigureRig(v2).Jointed, "a model with other bones than the figure's is shown stiff");
             }
 
-            // Anything that does not add up is refused; the mod then draws the simple figure.
-            Check(DecodeOrNull(TinyFigure(3, TwoBones())) == null, "a model in a newer format is refused");
+            // Anything that does not add up is refused, each for its own reason; the mod then draws the simple figure.
+            Check(Refusal(TinyFigure(3, TwoBones())) == "unsupported avatar mesh version", "a model in a newer format is refused");
             Check(DecodeOrNull(TinyFigure(2, null)) == null, "a jointed model without its joints is refused");
             Check(DecodeOrNull(TinyFigure(2, TwoBones(cut: true))) == null, "a jointed model cut off before the muzzle's bone is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(bones: 0))) == null, "a model that claims no bones is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(bones: 17))) == null, "a model that claims more bones than the mod handles is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(rootParent: 0))) == null, "a first bone that hangs on a bone is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(secondParent: 1))) == null, "a bone that hangs on itself is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(secondParent: -1))) == null, "a second root is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(strayBone: 2))) == null, "a point that follows a bone the model does not have is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(muzzleBone: 2))) == null, "a muzzle on a bone the model does not have is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(secondHead: float.NaN))) == null, "a joint that is not a number is refused");
-            Check(DecodeOrNull(TinyFigure(2, TwoBones(secondHead: float.PositiveInfinity))) == null, "a joint at infinity is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(bones: 0))) == "bad avatar bone count", "a model that claims no bones is refused for that");
+            Check(Refusal(TinyFigure(2, TwoBones(bones: 17))) == "bad avatar bone count", "a model that claims more bones than the mod handles is refused for that, before any is read");
+            Check(Refusal(TinyFigure(2, TwoBones(rootParent: 0))) == "bad avatar bone parent", "a first bone that hangs on a bone is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(secondParent: 1))) == "bad avatar bone parent", "a bone that hangs on itself is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(secondParent: -1))) == "bad avatar bone parent", "a second root is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(strayBone: 2))) == "bad avatar vertex bone", "a point that follows a bone the model does not have is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(muzzleBone: 2))) == "bad avatar muzzle bone", "a muzzle on a bone the model does not have is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(secondHead: float.NaN))) == "bad avatar joint", "a joint that is not a number is refused");
+            Check(Refusal(TinyFigure(2, TwoBones(secondHead: float.PositiveInfinity))) == "bad avatar joint", "a joint at infinity is refused");
         }
 
         // ------------------------------------------------------------------ skinning, as the renderer does it
@@ -743,6 +757,32 @@ namespace ShipbreakerCoop.Tests
             slideOnly.RoomDown = 0.32f;
             FigurePose pinned = slideOnly.Run(0f, 0f, 3f, 0f, 3f);
             Check(Math.Abs(pinned.LeanPitch) < 0.2f && Allowed(pinned, onFloor), "pressed against a floor the figure does not lean (" + pinned.LeanPitch + ")");
+            // The lean comes and goes with the room over a few frames: a surface at the edge of what is measured must not flick the figure.
+            slideOnly.RoomDown = 9f;
+            FigurePose freed = slideOnly.Step(0f, 0f, 3f, 0f, 1f / 60f);
+            Check(freed.LeanPitch > pinned.LeanPitch && freed.LeanPitch - pinned.LeanPitch < 2f, "when the floor is gone the lean comes in, not all at once (" + pinned.LeanPitch + " to " + freed.LeanPitch + " in a frame)");
+            for (int i = 0; i < 60; i++)
+            {
+                slideOnly.Step(0f, 0f, 3f, 0f, 1f / 60f);
+            }
+            float leaning = slideOnly.Pose.LeanPitch;
+            slideOnly.RoomDown = 0.32f;
+            FigurePose met = slideOnly.Step(0f, 0f, 3f, 0f, 1f / 60f);
+            Check(leaning > 3f && met.LeanPitch < leaning && leaning - met.LeanPitch < 2f, "a floor that appears under a flying figure takes the lean away, not all at once (" + leaning + " to " + met.LeanPitch + " in a frame)");
+            for (int i = 0; i < 60; i++)
+            {
+                slideOnly.Step(0f, 0f, 3f, 0f, 1f / 60f);
+            }
+            Check(Math.Abs(slideOnly.Pose.LeanPitch) < 0.2f, "and a second later it is gone (" + slideOnly.Pose.LeanPitch + ")");
+            var reshown = new FigureDriver(1);
+            reshown.Run(0f, 0f, 3f, 0f, 2f);
+            reshown.RoomDown = 0.32f;
+            float most = Math.Abs(reshown.Step(0f, 0f, 3f, 0f, 1f / 60f, true).LeanPitch);
+            for (int i = 0; i < 30; i++)
+            {
+                most = Math.Max(most, Math.Abs(reshown.Step(0f, 0f, 3f, 0f, 1f / 60f).LeanPitch));
+            }
+            Check(most < 0.2f, "a figure shown again on a floor does not bring a lean along from the open room it was in (" + most + ")");
 
             // Time and place that make no sense.
             var odd = new FigureDriver(1);
@@ -760,6 +800,39 @@ namespace ShipbreakerCoop.Tests
             Check(Allowed(landed, still) && Math.Abs(landed.LeanPitch) < 0.5f && Math.Abs(landed.LeanRoll) < 0.5f && landed.KneeR - still.KneeR < 12f, "a player who is suddenly somewhere else is not taken to have flown there (lean " + landed.LeanPitch + ", " + landed.LeanRoll + ")");
             FigurePose settled = jump.Step(0f, 0f, 0f, 0f, 1f / 60f);
             Check(Math.Abs(settled.LeanRoll) < 0.5f && Math.Abs(settled.LeanPitch) < 0.5f, "and stays calm in the next frame");
+            // A gap in the reports as the game draws it: the drawn place glides after the last reported one
+            // (RemotePlayers.UpdateAvatars), stands still while nothing comes, then catches up faster than anyone flies.
+            var late = new FigureDriver(1);
+            float reported = 0f, worstStep = 0f, leastLean = float.MaxValue, fastest = 0f;
+            FigurePose lastPose = default(FigurePose);
+            for (int i = 0; i < 210; i++)
+            {
+                float time = i / 60f;
+                if (time < 2f || time >= 2.25f)
+                {
+                    reported = 10f * time; // flying at 10 m/s, silent for a quarter of a second
+                }
+                float glide = (reported - late.Z) * (1f - (float)Math.Exp(-14f / 60f));
+                late.Z += glide;
+                FigurePose p = late.Feed(1f / 60f, i == 0);
+                if (time >= 2f)
+                {
+                    worstStep = Math.Max(worstStep, Differ(p, lastPose));
+                    fastest = Math.Max(fastest, glide * 60f);
+                }
+                if (time >= 2.25f)
+                {
+                    leastLean = Math.Min(leastLean, p.LeanPitch);
+                }
+                lastPose = p;
+            }
+            Check(fastest > 25f, "after the gap the drawn place catches up faster than anyone flies (" + fastest + " m/s)");
+            Check(worstStep < 6f && leastLean > 3f, "a gap in the reports does not make a flying figure snap upright and start again (largest change in a frame " + worstStep + ", least lean while catching up " + leastLean + ")");
+
+            // What the game is to draw without a glide: a player reported further away than anyone flies between two reports.
+            Check(!FigureAnimator.Jumped(0f, 0f, 0f) && !FigureAnimator.Jumped(3f, -4f, 5f) && !FigureAnimator.Jumped(0f, 0f, -9f), "a player reported a few metres from where the figure is drawn has flown there");
+            Check(FigureAnimator.Jumped(0f, 30f, 0f) && FigureAnimator.Jumped(-8f, 8f, 8f) && FigureAnimator.Jumped(0f, 0f, 11f), "a player reported further away has jumped: the figure is put there and starts over");
+            Check(FigureAnimator.Jumped(float.NaN, 0f, 0f) && FigureAnimator.Jumped(0f, float.NegativeInfinity, 0f) && FigureAnimator.Jumped(float.MaxValue, float.MaxValue, 0f), "a distance that is not a number, or beyond numbers, counts as a jump, so the next good report puts the figure right");
             var gap = new FigureDriver(1);
             gap.Run(0f, 0f, 3f, 0f, 2f);
             gap.Z += 20f;

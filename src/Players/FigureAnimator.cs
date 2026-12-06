@@ -28,13 +28,16 @@ namespace ShipbreakerCoop
     //
     // What movement may do, so that it never undoes the fit (the tests measure this on the model): legs only ever
     // bend further than the still figure's, never straighter; the lean turns the figure about the player's point
-    // and is scaled down to nothing as the room above or below runs out.
+    // and is taken away as the room above or below runs out, over the same few frames the fit itself takes.
     //
     // Rail contract (every input is taken as it comes):
     //   Time    A step of no, negative or unknown time changes nothing. Long steps count as 0.1 s for easing.
-    //   Place   A place or facing that is not a number, a first step, a Restart, or a move faster than 25 m/s (a
-    //           teleport) starts over: no speed, no turning, the figure fitted to its room at once. Otherwise the
-    //           fit is eased into, so a surface that appears does not make the figure jump.
+    //   Place   A place or facing that is not a number, a first step or a Restart starts over: no speed, no
+    //           turning, the figure fitted to its room at once. Otherwise the fit, and how far the figure may
+    //           lean, are eased into, so a surface that comes or goes does not make the figure jump.
+    //           A move faster than 25 m/s is not flying (the drawn place catching up after a gap in the reports):
+    //           that step says nothing about speed or turning, so the limbs stay as they were.
+    //   Jumps   Where the figure is drawn is the caller's; Jumped says when a report is too far off to glide to.
     //   Speed   Speed counts up to 2.5 m/s and turning up to 1.5 rad/s; beyond that nothing bends further.
     //   Output  Always finite, slide within FigureFit's limits, leans within MaxLean, joints within fixed limits.
     internal sealed class FigureAnimator
@@ -45,6 +48,7 @@ namespace ShipbreakerCoop
         private const float kFullSpeed = 2.5f;   // metres a second at which limbs and lean are at their fullest
         private const float kFullTurn = 1.5f;    // radians a second
         private const float kTeleport = 25f;     // metres a second: faster than this is not flying
+        private const float kJump = 10f;         // metres between the figure and its player's report: further is not flying
         private const float kLongStep = 0.1f;
         private const float kSpeedEase = 0.25f;  // seconds for limbs to follow a change of speed
         private const float kTurnEase = 0.2f;
@@ -61,6 +65,7 @@ namespace ShipbreakerCoop
         private float mRight, mUp, mForward; // speed in the player's own frame, eased
         private float mTurn;                 // turning to the right, eased
         private float mSlide = FigureFit.DefaultSlide, mTuck;
+        private float mFree;                 // how much of its lean the room leaves the figure: none 0, all of it 1
         private float mTool;
         private float mSway, mBreath;
         private bool mPosed;
@@ -71,6 +76,16 @@ namespace ShipbreakerCoop
         {
             mSway = Wrap(seed * 1.7f);
             mBreath = Wrap(seed * 2.9f);
+        }
+
+        /// <summary>
+        /// For whoever draws the figure gliding after the places reported: whether a player reported this far (metres)
+        /// from where the figure is drawn has jumped there rather than flown. If so the figure is to be put there and
+        /// the next step told to Restart. A distance that is not a number is a jump.
+        /// </summary>
+        public static bool Jumped(float dx, float dy, float dz)
+        {
+            return !(dx * dx + dy * dy + dz * dz <= kJump * kJump);
         }
 
         public FigurePose Step(FigureInput i)
@@ -90,24 +105,6 @@ namespace ShipbreakerCoop
             FigureFit.Fit(i.RoomUp, i.RoomDown, out fitSlide, out fitTuck);
 
             bool startOver = i.Restart || !mHasPlace || !placed || !facing || !timePassed;
-            float right = 0f, up = 0f, forward = 0f, turn = 0f;
-            if (!startOver)
-            {
-                double dx = (double)i.X - mX, dy = (double)i.Y - mY, dz = (double)i.Z - mZ;
-                double speed = Math.Sqrt(dx * dx + dy * dy + dz * dz) / i.Dt;
-                if (!(speed <= kTeleport))
-                {
-                    startOver = true;
-                }
-                else
-                {
-                    Unturn(qx, qy, qz, qw, (float)(dx / i.Dt), (float)(dy / i.Dt), (float)(dz / i.Dt), out right, out up, out forward);
-                    // The turn since the last step, in the player's own frame: its part about the up axis.
-                    float ty = mQw * qy - mQy * qw - mQz * qx + mQx * qz;
-                    float tw = mQw * qw + mQx * qx + mQy * qy + mQz * qz;
-                    turn = Limit(2f * (tw < 0f ? -ty : ty) / i.Dt, 2f * kFullTurn);
-                }
-            }
             if (startOver)
             {
                 mRight = mUp = mForward = mTurn = 0f;
@@ -117,15 +114,29 @@ namespace ShipbreakerCoop
             }
             else
             {
-                float ease = Ease(step, kSpeedEase);
-                mRight += (Limit(right, 2f * kFullSpeed) - mRight) * ease;
-                mUp += (Limit(up, 2f * kFullSpeed) - mUp) * ease;
-                mForward += (Limit(forward, 2f * kFullSpeed) - mForward) * ease;
-                mTurn += (turn - mTurn) * Ease(step, kTurnEase);
+                double dx = (double)i.X - mX, dy = (double)i.Y - mY, dz = (double)i.Z - mZ;
+                if (Math.Sqrt(dx * dx + dy * dy + dz * dz) / i.Dt <= kTeleport) // faster tells nothing about flying
+                {
+                    float right, up, forward;
+                    Unturn(qx, qy, qz, qw, (float)(dx / i.Dt), (float)(dy / i.Dt), (float)(dz / i.Dt), out right, out up, out forward);
+                    // The turn since the last step, in the player's own frame: its part about the up axis.
+                    float ty = mQw * qy - mQy * qw - mQz * qx + mQx * qz;
+                    float tw = mQw * qw + mQx * qx + mQy * qy + mQz * qz;
+                    float turn = Limit(2f * (tw < 0f ? -ty : ty) / i.Dt, 2f * kFullTurn);
+                    float ease = Ease(step, kSpeedEase);
+                    mRight += (Limit(right, 2f * kFullSpeed) - mRight) * ease;
+                    mUp += (Limit(up, 2f * kFullSpeed) - mUp) * ease;
+                    mForward += (Limit(forward, 2f * kFullSpeed) - mForward) * ease;
+                    mTurn += (turn - mTurn) * Ease(step, kTurnEase);
+                }
                 mSlide += (fitSlide - mSlide) * Ease(step, kFitEase);
                 mTuck += (fitTuck - mTuck) * Ease(step, kFitEase);
                 mTool += ((i.ToolActive ? 1f : 0f) - mTool) * Ease(step, kToolEase);
             }
+            // The lean, as far as there is spare room above and below for the figure, as it now stands, to tip in.
+            float spare = Math.Min(FigureFit.Room(i.RoomUp) - (mSlide + FigureFit.Top), FigureFit.Room(i.RoomDown) + mSlide + FigureFit.Bottom(mTuck));
+            float free = FigureFit.Unit(spare / kLeanRoom);
+            mFree = startOver ? free : mFree + (free - mFree) * Ease(step, kFitEase);
             mHasPlace = placed && facing;
             if (mHasPlace)
             {
@@ -139,12 +150,12 @@ namespace ShipbreakerCoop
             }
             mSway = Wrap(mSway + step * kSwayRate);
             mBreath = Wrap(mBreath + step * kBreathRate);
-            mPose = Compose(FigureFit.Room(i.RoomUp), FigureFit.Room(i.RoomDown));
+            mPose = Compose();
             mPosed = true;
             return mPose;
         }
 
-        private FigurePose Compose(float roomUp, float roomDown)
+        private FigurePose Compose()
         {
             FigurePose p = FigureFit.Pose(mSlide, mTuck);
             float f = Limit(mForward / kFullSpeed, 1f), r = Limit(mRight / kFullSpeed, 1f), u = Limit(mUp / kFullSpeed, 1f), w = Limit(mTurn / kFullTurn, 1f);
@@ -166,11 +177,8 @@ namespace ShipbreakerCoop
             p.ShoulderR = hang * (-12f - 6f * f) + 1.5f * Sin(mBreath);
             p.ElbowR = hang * -14f + 2f * Sin(mSway + 1f);
 
-            // The lean, as far as there is spare room above and below for the figure to tip in.
-            float spare = Math.Min(roomUp - (mSlide + FigureFit.Top), roomDown + mSlide + FigureFit.Bottom(mTuck));
-            float free = FigureFit.Unit(spare / kLeanRoom);
-            p.LeanPitch = free * 7f * f;
-            p.LeanRoll = free * Limit(6f * r + 3f * w, MaxLean);
+            p.LeanPitch = mFree * 7f * f;
+            p.LeanRoll = mFree * Limit(6f * r + 3f * w, MaxLean);
             return p;
         }
 

@@ -556,9 +556,15 @@ namespace ShipbreakerCoop
                 {
                     BuildAvatar(a);
                 }
-                if (!a.Root.activeSelf)
+                bool shown = !a.Root.activeSelf;
+                if (shown)
                 {
                     a.Root.SetActive(true);
+                }
+                Vector3 off = a.TargetPos - a.Pos;
+                if (shown || FigureAnimator.Jumped(off.x, off.y, off.z))
+                {
+                    // Shown again, or reported too far from where it is drawn to have flown there: no glide.
                     a.Pos = a.TargetPos;
                     a.Rot = a.TargetRot;
                     a.Restart = true;

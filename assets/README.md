@@ -12,6 +12,8 @@ blender -b --factory-startup --python-exit-code 1 --python tools/avatar/make_ava
 
 `--preview` also renders `avatar.png`, a sheet of four views to judge the shape by. The tests
 (`dotnet run -c Release --project tests/CoreTests`) read the file the way the mod does and check its
-size, orientation and material slots.
+size, orientation, material slots and joints. They also bend the model the way the game does and
+measure it: the numbers in `src/Players/FigureFit.cs` (how tall the figure is, how far tucked legs
+reach) are held against the model, so a changed model that no longer matches them fails the tests.
 
 The original mod's releases embed a different, licensed model. It is not in this fork or its builds.

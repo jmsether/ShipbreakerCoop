@@ -17,7 +17,7 @@ A co-op multiplayer mod for **Hardspace: Shipbreaker** (Steam). One player hosts
   - Covered: door switches, airlock and depressurize panels, power breaker boxes, space truck part extraction, and pickups (oxygen and fuel cans, medkits, coolant cans, fuses).
   - Refills, shocks and achievements stay with the player who used them.
 - **Shared career:** when the host plays a Career shift, friends use the host's upgrades and money and play by Career rules, all billed to the host. Friends' own saves are never touched.
-- **Visible teammates:** each teammate appears as an astronaut in their own colour, with their grapple rope, tethers, stinger beam and splitsaw shots drawn using the game's own effects.
+- **Visible teammates:** each teammate appears as an astronaut in their own colour that moves as they fly and pulls its legs up to fit where they stand, with their grapple rope, tethers, stinger beam and splitsaw shots drawn using the game's own effects.
 - **Automatic save backups:** taken every time the game starts and before every co-op session.
 - **Friends-only Steam lobbies:** invites go through the Steam overlay or "Join Game". Up to 4 players by default, configurable up to 8.
 - **In the game's own menus:** "Join friend" on the main menu lists the friends who are hosting and takes you into the host's ship; "Co-op" in the pause menu starts a session and shows the lobby. A line in the top-left corner says that the mod is loaded and what it is doing.
@@ -96,7 +96,7 @@ pwsh ./build.ps1 -GameDir "D:\SteamLibrary\steamapps\common\Hardspace Shipbreake
 powershell -ExecutionPolicy Bypass -File tools\release.ps1
 ```
 
-**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer, the sync rules in `src/World/SyncRails.cs`, the mod-version reminder in `src/Net/PeerVersion.cs`, the self-updater in `src/Update/` and the astronaut model file) are tested without it:
+**Tests:** the parts of the mod that don't need the game (the traffic counters, the reply timer, the sync rules in `src/World/SyncRails.cs`, the mod-version reminder in `src/Net/PeerVersion.cs`, the self-updater in `src/Update/`, the astronaut model file and the figure's joints, fit and movement in `src/Players/Figure*.cs`) are tested without it:
 
 ```powershell
 dotnet run -c Release --project tests/CoreTests

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 (fork)
+
+- New: other players' astronauts move. Hovering, they hold their legs drawn up a little and drift slightly instead of standing frozen. Flying forward they lean into it and their legs trail; backing off or sinking they pull their knees up; flying sideways and turning they bank. The arm with the tool hangs down until a rope or a beam is out.
+- Less clipping through floors, ceilings and ship parts. In the game a player's body is a ball 64 cm across; the figure is 1.9 m tall and used to hang below that ball, so it stood 1.4 m deep in whatever the player rested on. The figure now sits around the player's real position, looks how much room there is above and below, pulls its legs up and shifts to fit. Standing on a floor it goes about 10 cm into it, not 1.4 m; under a low ceiling the helmet stays below it; where even the crouched figure cannot fit (less than 1.4 m between floor and ceiling), what does not fit is shared between both sides.
+- Still possible: the figure only looks up and down. A wall or a ship part beside, in front of or behind a player can still be clipped by an arm, the backpack or the tool, and players' figures still pass through each other.
+- Ropes and beams start at the hand tool wherever the arm is, and the name tag follows the figure.
+- A teammate who is suddenly more than 10 m from where their figure is drawn appears there at once; the figure no longer slides across the ship to catch up.
+- The simple figures (the switch in the F7 window) are placed by the same rule, but they have no joints and cannot pull their legs up.
+- Only the drawing changed. What players send each other is the same, so 0.6.0 works with 0.5.5 to 0.5.9, and each player sees the moving figures as soon as their own game has 0.6.0.
+- Not seen with two players yet: this was checked on one PC, with made-up players and made-up floors and ceilings at the main menu. How it looks inside a real ship, with a real player's movement arriving over the network, is still to be seen.
+
 ## 0.5.9 (fork)
 
 - New: co-op is in the game's own menus. The main menu and the profile screen have a "Join friend" entry, and the pause menu (Esc) has "Co-op". Both open one panel in the game's own style.

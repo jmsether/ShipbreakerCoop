@@ -829,9 +829,22 @@ namespace ShipbreakerCoop.Tests
             Check(fastest > 25f, "after the gap the drawn place catches up faster than anyone flies (" + fastest + " m/s)");
             Check(worstStep < 6f && leastLean > 3f, "a gap in the reports does not make a flying figure snap upright and start again (largest change in a frame " + worstStep + ", least lean while catching up " + leastLean + ")");
 
+            // One such step on its own, for a figure flying at less than full speed: its limbs and lean stay as they
+            // were (the speed is neither dropped nor taken from the step), and the fit is still eased, not set.
+            var skipped = new FigureDriver(1);
+            skipped.Run(0f, 0f, 1.5f, 0f, 2f);
+            FigurePose slowFlight = skipped.Pose;
+            skipped.Z += 1f;
+            FigurePose caughtUp = skipped.Feed(1f / 60f);
+            Check(slowFlight.LeanPitch > 2f && slowFlight.LeanPitch < 6f && Differ(caughtUp, slowFlight) < 0.5f, "a step faster than anyone flies leaves a slowly flying figure as it was (lean " + slowFlight.LeanPitch + ", changed by " + Differ(caughtUp, slowFlight) + ")");
+            skipped.RoomDown = 0.32f;
+            skipped.Z += 1f;
+            FigurePose caughtUpOnFloor = skipped.Feed(1f / 60f);
+            Check(caughtUpOnFloor.Slide > caughtUp.Slide && caughtUpOnFloor.Slide - caughtUp.Slide < 0.1f, "a floor that appears in such a step is still eased into (slide " + caughtUp.Slide + " to " + caughtUpOnFloor.Slide + ")");
+
             // What the game is to draw without a glide: a player reported further away than anyone flies between two reports.
-            Check(!FigureAnimator.Jumped(0f, 0f, 0f) && !FigureAnimator.Jumped(3f, -4f, 5f) && !FigureAnimator.Jumped(0f, 0f, -9f), "a player reported a few metres from where the figure is drawn has flown there");
-            Check(FigureAnimator.Jumped(0f, 30f, 0f) && FigureAnimator.Jumped(-8f, 8f, 8f) && FigureAnimator.Jumped(0f, 0f, 11f), "a player reported further away has jumped: the figure is put there and starts over");
+            Check(!FigureAnimator.Jumped(0f, 0f, 0f) && !FigureAnimator.Jumped(3f, -4f, 5f) && !FigureAnimator.Jumped(0f, 0f, -9f) && !FigureAnimator.Jumped(6f, 8f, 0f), "a player reported up to 10 m from where the figure is drawn has flown there");
+            Check(FigureAnimator.Jumped(0f, 30f, 0f) && FigureAnimator.Jumped(-8f, 8f, 8f) && FigureAnimator.Jumped(0f, 0f, 11f) && FigureAnimator.Jumped(0f, 10.01f, 0f), "a player reported further away has jumped: the figure is put there and starts over");
             Check(FigureAnimator.Jumped(float.NaN, 0f, 0f) && FigureAnimator.Jumped(0f, float.NegativeInfinity, 0f) && FigureAnimator.Jumped(float.MaxValue, float.MaxValue, 0f), "a distance that is not a number, or beyond numbers, counts as a jump, so the next good report puts the figure right");
             var gap = new FigureDriver(1);
             gap.Run(0f, 0f, 3f, 0f, 2f);

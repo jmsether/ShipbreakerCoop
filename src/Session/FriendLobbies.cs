@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace ShipbreakerCoop
 {
@@ -11,6 +10,11 @@ namespace ShipbreakerCoop
     // connect strings may be null or garbage; a lobby without the mod's tag is asked about MaxChecks
     // times and then left alone. Finding nothing is a normal result (an empty list), never an error:
     // Steam invites and Steam's own "Join game" work without this list.
+    //
+    // A row says who to join, so its name is the friend the lobby was found through: the one name Steam
+    // vouches for before joining. What a lobby says about itself is written by its owner and is never
+    // shown as a name. Rows stay in Steam's friend order, whatever their state: a button must not move
+    // under the pointer because another lobby's data arrived.
 
     internal struct FriendPresence
     {
@@ -61,7 +65,6 @@ namespace ShipbreakerCoop
         public const int MaxLobbies = 16;
         public const int MaxChecks = 3;
         public const string ProtocolKey = "sbcoop";
-        public const string HostKey = "host";
         private const string kConnectPrefix = "+connect_lobby";
 
         private readonly uint mAppId;
@@ -104,17 +107,14 @@ namespace ShipbreakerCoop
                     scan.Lobbies.Add(entry);
                 }
             }
-            // Joinable first; otherwise keep Steam's order (a stable sort, so the list does not shuffle between scans).
-            List<HostedLobby> ordered = scan.Lobbies.OrderBy(l => (int)l.State).ToList();
-            scan.Lobbies.Clear();
-            scan.Lobbies.AddRange(ordered);
             return scan;
         }
 
         private bool TryDescribe(IFriendSource source, ulong lobby, FriendPresence friend, out HostedLobby entry)
         {
             string tag = source.LobbyData(lobby, ProtocolKey) ?? "";
-            entry = new HostedLobby { Lobby = lobby, Label = Label(source.LobbyData(lobby, HostKey), friend.Name), Players = Math.Max(0, source.LobbyMemberCount(lobby)) };
+            string name = LobbyRules.CleanText(friend.Name);
+            entry = new HostedLobby { Lobby = lobby, Label = name.Length > 0 ? name : "A friend", Players = Math.Max(0, source.LobbyMemberCount(lobby)) };
             if (tag.Length > 0)
             {
                 mChecks.Remove(lobby);
@@ -133,16 +133,6 @@ namespace ShipbreakerCoop
             source.RequestLobbyData(lobby);
             entry.State = HostedState.Checking;
             return true;
-        }
-
-        private static string Label(string hostName, string friendName)
-        {
-            string n = LobbyRules.CleanText(hostName);
-            if (n.Length == 0)
-            {
-                n = LobbyRules.CleanText(friendName);
-            }
-            return n.Length == 0 ? "A friend" : n;
         }
 
         /// <summary>The lobby id in a "+connect_lobby 123" string; 0 for anything else.</summary>

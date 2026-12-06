@@ -11,6 +11,94 @@ namespace ShipbreakerCoop.Tests
             SignRulesTests();
             JoinFlowTests();
             FriendLobbyTests();
+            LobbyIntentTests();
+        }
+
+        // ------------------------------------------------------------------ which lobby is wanted
+
+        private static void LobbyIntentTests()
+        {
+            var i = new LobbyIntent();
+            Check(i.Held == 0, "intent: holds nothing at first");
+            i.AskJoin(7);
+            Check(i.Held == 0, "intent: asking is not holding");
+            Check(i.Entered(7, false) && i.Held == 7, "intent: the lobby that was asked for is kept when Steam lets us in");
+            Check(i.Entered(7, false) && i.Held == 7, "intent: a second answer for the lobby we hold changes nothing");
+            i.Drop();
+            Check(i.Held == 0 && !i.Entered(7, false) && i.Held == 0, "intent: after leaving, a repeated answer does not bring the lobby back");
+
+            // CANCEL while connecting: Steam's late answer must not bring the session back.
+            i = new LobbyIntent();
+            i.AskJoin(7);
+            i.Drop();
+            Check(!i.Entered(7, false) && i.Held == 0, "intent: a join that was cancelled is not kept when Steam answers late");
+            Check(!i.EnterFailed(7), "intent: the late failure of a cancelled join is nobody's failure");
+
+            // A newer request replaces an older one.
+            i = new LobbyIntent();
+            i.AskJoin(7);
+            i.AskJoin(8);
+            Check(!i.EnterFailed(7), "intent: the failure of a replaced join is not the current join's failure");
+            Check(!i.Entered(7, false) && i.Held == 0, "intent: the answer to a replaced join is not kept");
+            Check(i.Entered(8, false) && i.Held == 8, "intent: the newer join is kept");
+
+            // A failed join.
+            i = new LobbyIntent();
+            i.AskJoin(7);
+            Check(i.EnterFailed(7) && i.Held == 0, "intent: the failure of the join we asked for is ours");
+            Check(!i.EnterFailed(7), "intent: a failure is reported once");
+            Check(!i.Entered(7, false) && i.Held == 0, "intent: after its failure a lobby is not kept");
+
+            // Hosting: Steam answers "created" and "entered" for our own new lobby, in either order.
+            i = new LobbyIntent();
+            i.AskCreate();
+            Check(i.Created(5) && i.Held == 5, "intent: the lobby we asked Steam to create is ours");
+            Check(i.Entered(5, true) && i.Held == 5, "intent: entering our own new lobby keeps it");
+            i = new LobbyIntent();
+            i.AskCreate();
+            Check(i.Entered(5, true) && i.Held == 5, "intent: our new lobby's enter may come before its 'created' answer");
+            Check(i.Created(5) && i.Held == 5, "intent: the 'created' answer then still counts");
+            i = new LobbyIntent();
+            i.AskCreate();
+            Check(!i.Entered(9, false) && i.Held == 0, "intent: while creating, somebody else's lobby is not ours");
+
+            // Hosting was cancelled before Steam answered.
+            i = new LobbyIntent();
+            i.AskCreate();
+            i.Drop();
+            Check(!i.Created(5) && i.Held == 0, "intent: a lobby created after hosting was cancelled is not kept");
+            Check(!i.Entered(5, true) && i.Held == 0, "intent: nor is its enter");
+            Check(!i.CreateFailed(), "intent: the failure of a cancelled creation is nobody's failure");
+
+            // A join that finishes after hosting started.
+            i = new LobbyIntent();
+            i.AskJoin(7);
+            i.AskCreate();
+            Check(!i.Entered(7, false) && i.Held == 0, "intent: a join that finishes after hosting started is not kept");
+            Check(i.Created(5) && i.Held == 5, "intent: the own lobby is kept after that");
+            Check(!i.Entered(7, false) && i.Held == 5, "intent: a stray enter never replaces the lobby we hold");
+            i.AskJoin(8);
+            Check(i.Held == 0, "intent: asking to join gives up the lobby we held");
+            Check(!i.Created(6) && i.Held == 0, "intent: a creation nobody is waiting for is not kept");
+
+            // Asked twice: one lobby is kept, the other is left.
+            i = new LobbyIntent();
+            i.AskCreate();
+            i.AskCreate();
+            Check(i.Created(5) && !i.Created(6) && i.Held == 5, "intent: two creations give one kept lobby");
+
+            i = new LobbyIntent();
+            i.AskCreate();
+            Check(i.CreateFailed() && !i.CreateFailed() && i.Held == 0, "intent: a failed creation is ours, once");
+            Check(!i.Created(5) && !i.Entered(5, true), "intent: after its failure nothing is expected any more");
+
+            // Rails: lobby 0 is no lobby.
+            i = new LobbyIntent();
+            i.AskJoin(0);
+            Check(!i.Entered(0, false) && !i.Entered(0, true) && !i.EnterFailed(0) && i.Held == 0, "intent: lobby 0 is never joined");
+            i.AskCreate();
+            Check(!i.Created(0) && !i.Entered(0, true) && i.Held == 0, "intent: lobby 0 is never created");
+            Check(i.Created(5) && i.Held == 5, "intent: a real answer after a garbage one still counts");
         }
 
         // ------------------------------------------------------------------ names from outside
@@ -88,11 +176,16 @@ namespace ShipbreakerCoop.Tests
                   "lobby: place text is trimmed, case-folded, and garbage is Unknown");
             Same("", LobbyRules.PlaceLabel(MemberPlace.Unknown), "lobby: an unknown place shows nothing rather than a guess");
 
-            Check(LobbyRules.LocalPlace(false, false, false) == MemberPlace.Away, "lobby: at the menu is away");
-            Check(LobbyRules.LocalPlace(false, true, false) == MemberPlace.Loading, "lobby: a level load is loading");
-            Check(LobbyRules.LocalPlace(true, false, false) == MemberPlace.Loading, "lobby: in a bay without the shared ship is loading");
-            Check(LobbyRules.LocalPlace(true, false, true) == MemberPlace.Aboard, "lobby: in the shared ship is aboard");
-            Check(LobbyRules.LocalPlace(true, true, true) == MemberPlace.Loading, "lobby: a load in progress wins over a stale ship flag");
+            foreach (bool host in new[] { false, true })
+            {
+                string who = host ? " (host)" : " (guest)";
+                Check(LobbyRules.LocalPlace(host, false, false, false) == MemberPlace.Away, "lobby: at the menu is away" + who);
+                Check(LobbyRules.LocalPlace(host, false, true, false) == MemberPlace.Loading, "lobby: a level load is loading" + who);
+                Check(LobbyRules.LocalPlace(host, true, false, true) == MemberPlace.Aboard, "lobby: in the shared ship is aboard" + who);
+                Check(LobbyRules.LocalPlace(host, true, true, true) == MemberPlace.Loading, "lobby: a load in progress wins over a stale ship flag" + who);
+            }
+            Check(LobbyRules.LocalPlace(false, true, false, false) == MemberPlace.Loading, "lobby: a guest in a bay without the shared ship is waiting for it: loading");
+            Check(LobbyRules.LocalPlace(true, true, false, false) == MemberPlace.Away, "lobby: a host in a level without an open shift (the hab, also paused) is away, not loading");
 
             // The host's "shift open" flag: only an explicit "0" means closed, so an older host still lets friends in.
             Check(LobbyRules.ShiftOpen("1") && LobbyRules.ShiftOpen("") && LobbyRules.ShiftOpen(null) && LobbyRules.ShiftOpen("x") && !LobbyRules.ShiftOpen("0") && !LobbyRules.ShiftOpen(" 0 "),
@@ -290,7 +383,7 @@ namespace ShipbreakerCoop.Tests
             src.Friends.Add(new FriendPresence { Id = 15, Name = "Rich Rae", AppId = app, Connect = "+connect_lobby 600" });
             src.Friends.Add(new FriendPresence { Id = 16, Name = "Old Olga", AppId = app, Lobby = 700 });
             src.Data["500/sbcoop"] = "6";
-            src.Data["500/host"] = "Host Hana";
+            src.Data["500/host"] = "Somebody Else";
             src.Members[500] = 2;
             src.Data["700/sbcoop"] = "5";
 
@@ -298,17 +391,29 @@ namespace ShipbreakerCoop.Tests
             Check(scan.Friends == 7 && scan.InGame == 5 && scan.WithLobby == 4, "friends: counters " + scan.Friends + "/" + scan.InGame + "/" + scan.WithLobby);
             Check(scan.Lobbies.Count == 3, "friends: two friends in one lobby are one entry (" + scan.Lobbies.Count + ")");
             HostedLobby hana = scan.Lobbies.Find(l => l.Lobby == 500);
-            Check(hana.State == HostedState.Joinable && hana.Label == "Host Hana" && hana.Players == 2, "friends: a matching lobby is joinable and named after its host");
+            Check(hana.State == HostedState.Joinable && hana.Players == 2, "friends: a matching lobby is joinable");
+            Same("Host Hana", hana.Label, "friends: a lobby is named after the friend it was found through, not after what the lobby says about itself");
             HostedLobby rae = scan.Lobbies.Find(l => l.Lobby == 600);
             Check(rae.State == HostedState.Checking && rae.Label == "Rich Rae" && src.Requested.Contains(600), "friends: a lobby known only from rich presence is looked up");
             HostedLobby olga = scan.Lobbies.Find(l => l.Lobby == 700);
             Check(olga.State == HostedState.WrongVersion, "friends: another protocol is shown as not joinable");
-            Check(scan.Lobbies[0].State == HostedState.Joinable, "friends: joinable lobbies come first");
+            Same("500,600,700", string.Join(",", scan.Lobbies.ConvertAll(l => l.Lobby.ToString())), "friends: lobbies are listed in Steam's friend order");
 
-            // The data arrives: Rae's lobby becomes joinable.
+            // The data arrives: Rae's lobby becomes joinable, and no row changes its place because of it.
             src.Data["600/sbcoop"] = "6";
             scan = finder.Scan(src);
             Check(scan.Lobbies.Find(l => l.Lobby == 600).State == HostedState.Joinable, "friends: a looked-up lobby becomes joinable when its data arrives");
+            Same("500,600,700", string.Join(",", scan.Lobbies.ConvertAll(l => l.Lobby.ToString())), "friends: a row keeps its place when a lobby's state changes");
+
+            // A button must not move under the pointer: a lobby still being checked keeps its row above a joinable one.
+            var order = new FakeFriends();
+            order.Friends.Add(new FriendPresence { Id = 30, Name = "First Finn", AppId = app, Lobby = 1 });
+            order.Friends.Add(new FriendPresence { Id = 31, Name = "Second Sue", AppId = app, Lobby = 2 });
+            order.Data["2/sbcoop"] = "6";
+            var orderFinder = new FriendLobbyFinder(app, "6");
+            Same("1:Checking,2:Joinable", string.Join(",", orderFinder.Scan(order).Lobbies.ConvertAll(l => l.Lobby + ":" + l.State)), "friends: a lobby being checked is listed where it will stay");
+            order.Data["1/sbcoop"] = "6";
+            Same("1:Joinable,2:Joinable", string.Join(",", orderFinder.Scan(order).Lobbies.ConvertAll(l => l.Lobby + ":" + l.State)), "friends: the joinable row below it did not move");
 
             // A lobby that never shows the mod's tag is some other lobby: dropped after a few looks, and not asked about for ever.
             src.Friends.Add(new FriendPresence { Id = 17, Name = "Vanilla Vic", AppId = app, Lobby = 800 });
@@ -342,10 +447,20 @@ namespace ShipbreakerCoop.Tests
             var marks = new FakeFriends();
             marks.Friends.Add(new FriendPresence { Id = 20, Name = "Friend Fay", AppId = app, Lobby = 800 });
             marks.Data["800/sbcoop"] = "6";
-            marks.Data["800/host"] = "\u030E\u0357 ";
-            Same("Friend Fay", new FriendLobbyFinder(app, "6").Scan(marks).Lobbies[0].Label, "friends: a host name with nothing printable falls back to the friend's name");
-            marks.Data["800/host"] = "  H\u030Eost  Hana ";
-            Same("Host Hana", new FriendLobbyFinder(app, "6").Scan(marks).Lobbies[0].Label, "friends: the label is cleaned like any name");
+            marks.Data["800/host"] = "Alice";
+            Same("Friend Fay", new FriendLobbyFinder(app, "6").Scan(marks).Lobbies[0].Label, "friends: a lobby that claims another friend's name is still named after the friend it was found through");
+            marks.Friends[0] = new FriendPresence { Id = 20, Name = "  F\u030Eriend  Fay ", AppId = app, Lobby = 800 };
+            Same("Friend Fay", new FriendLobbyFinder(app, "6").Scan(marks).Lobbies[0].Label, "friends: the label is cleaned like any name");
+            marks.Friends[0] = new FriendPresence { Id = 20, Name = "\u030E\u0357 ", AppId = app, Lobby = 800 };
+            Same("A friend", new FriendLobbyFinder(app, "6").Scan(marks).Lobbies[0].Label, "friends: a friend's name with nothing printable gets the stand-in, never the lobby's own text");
+
+            // Rows that would read the same are numbered, so no two buttons look alike.
+            Same("Ann|Bo|Ann (2)|Ann (3)|Bo (2)", string.Join("|", LobbyRules.Distinct(new[] { "Ann", "Bo", "Ann", "Ann", "Bo" })), "names: repeats are numbered in order");
+            Same("Ann|Ann (2)|Ann (3)", string.Join("|", LobbyRules.Distinct(new[] { "Ann", "Ann (2)", "Ann" })), "names: a number already taken is skipped");
+            Same("ann|Ann (2)", string.Join("|", LobbyRules.Distinct(new[] { "ann", "Ann" })), "names: buttons are in capitals, so two entries that differ only in case are repeats");
+            Same("", string.Join("|", LobbyRules.Distinct(new string[0])), "names: nothing in, nothing out");
+            Same("", string.Join("|", LobbyRules.Distinct(null)), "names: no list is an empty list");
+            Same("|Player", string.Join("|", LobbyRules.Distinct(new string[] { null, "Player" })), "names: a missing entry is an empty one");
         }
     }
 }

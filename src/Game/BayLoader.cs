@@ -44,7 +44,12 @@ namespace ShipbreakerCoop
                 {
                     return GamePlace.Busy;
                 }
-                if (loader.LastLoadedSceneType != SceneLoader.SceneType.FrontEnd)
+                SceneLoader.SceneType last = loader.LastLoadedSceneType;
+                if (last == SceneLoader.SceneType.None || last == SceneLoader.SceneType.Splash)
+                {
+                    return GamePlace.Busy; // the game is still starting: neither the menus nor a level yet
+                }
+                if (last != SceneLoader.SceneType.FrontEnd)
                 {
                     return GamePlace.Level;
                 }
@@ -55,9 +60,9 @@ namespace ShipbreakerCoop
         /// <summary>Looks up a Free Play level ahead of time (only possible at the menus). Safe to call often.</summary>
         public void Prepare()
         {
-            if (mLevel != null || mQueryRunning)
+            if (mLevel != null || mQueryRunning || Place != GamePlace.FrontEnd)
             {
-                return;
+                return; // known, on its way, or not at the menus (yet): the level list only exists there
             }
             try
             {

@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <!-- Compiled straight from the mod's sources, so the tests exercise the shipped code. Only files with no Unity, BepInEx or Steam references belong here. -->
+    <Compile Include="../../src/Net/LobbyIntent.cs" Link="Core/LobbyIntent.cs" />
     <Compile Include="../../src/Net/NetStats.cs" Link="Core/NetStats.cs" />
     <Compile Include="../../src/Net/PeerVersion.cs" Link="Core/PeerVersion.cs" />
     <Compile Include="../../src/Net/ReplyTimer.cs" Link="Core/ReplyTimer.cs" />

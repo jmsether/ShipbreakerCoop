@@ -538,7 +538,7 @@ namespace ShipbreakerCoop
             // A host is in the shared ship as soon as a shift is open that friends would be taken into: the object
             // registry only starts with the first friend, and a host alone in the ship is not "loading".
             bool shared = IsHost ? Ship.HostShiftOpen : MyWorld == WorldState.Synced;
-            MemberPlace place = LobbyRules.LocalPlace(inBay, loading, shared);
+            MemberPlace place = LobbyRules.LocalPlace(IsHost, inBay, loading, shared);
             if (place != mPublishedPlace)
             {
                 mPublishedPlace = place;

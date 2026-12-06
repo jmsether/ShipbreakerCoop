@@ -236,9 +236,15 @@ namespace ShipbreakerCoop
             GameObject selected = events.currentSelectedGameObject;
             if (selected == null || !selected.transform.IsChildOf(mRoot.transform))
             {
-                mButtons[0].Select();
+                Resting.Select();
             }
         }
+
+        /// <summary>
+        /// Where focus goes when the button it was on is gone or focus was lost: CLOSE, the last button, which starts
+        /// nothing. A confirm key pressed a moment later must never land on another friend's JOIN.
+        /// </summary>
+        private Button Resting => mButtons[mButtons.Count - 1];
 
         // ------------------------------------------------------------------ building
 
@@ -362,6 +368,7 @@ namespace ShipbreakerCoop
             EventSystem events = EventSystem.current;
             GameObject selected = events != null ? events.currentSelectedGameObject : null;
             string selectedName = selected != null && selected.transform.IsChildOf(mRoot.transform) ? selected.name : null;
+            bool opening = mButtons.Count == 0; // Close empties the list; a built dialog always has CLOSE in it
             Clear(mRows);
             Clear(mActions);
             mButtons.Clear();
@@ -373,22 +380,23 @@ namespace ShipbreakerCoop
             }
             if (view.CanJoin)
             {
-                bool any = false;
-                foreach (HostedLobby l in scan != null ? scan.Lobbies : new List<HostedLobby>())
+                List<HostedLobby> lobbies = scan != null ? scan.Lobbies : new List<HostedLobby>();
+                // Each row is named after a friend (see FriendLobbyFinder); rows that would read the same are numbered.
+                List<string> names = LobbyRules.Distinct(lobbies.ConvertAll(l => LobbyRules.CleanName(l.Label, drawable: mDrawable)));
+                for (int i = 0; i < lobbies.Count; i++)
                 {
-                    any = true;
-                    string name = LobbyRules.CleanName(l.Label, drawable: mDrawable);
+                    HostedLobby l = lobbies[i];
                     if (l.State == HostedState.Joinable)
                     {
                         ulong lobby = l.Lobby;
-                        Add(mRows, "Join" + lobby, "JOIN " + name.ToUpperInvariant() + (l.Players > 0 ? "   (" + l.Players + ")" : string.Empty), () => mMgr.JoinFromMenu(lobby));
+                        Add(mRows, "Join" + lobby, "JOIN " + names[i].ToUpperInvariant() + (l.Players > 0 ? "   (" + l.Players + ")" : string.Empty), () => mMgr.JoinFromMenu(lobby));
                     }
                     else
                     {
-                        Line(name, l.State == HostedState.Checking ? "checking..." : "different mod version", NativeUi.Dim);
+                        Line(names[i], l.State == HostedState.Checking ? "checking..." : "different mod version", NativeUi.Dim);
                     }
                 }
-                if (!any)
+                if (lobbies.Count == 0)
                 {
                     Line("No friend is hosting a session right now.", string.Empty, NativeUi.Dim);
                 }
@@ -412,8 +420,9 @@ namespace ShipbreakerCoop
             }
             Add(mActions, "Close", "CLOSE", Close);
 
-            // Focus moves between the dialog's own buttons only.
-            Button focus = mButtons[0];
+            // Focus moves between the dialog's own buttons only. It starts on the first one when the dialog opens and
+            // then stays on the button it is on, by name; if that button is gone it goes to the resting place.
+            Button focus = opening ? mButtons[0] : Resting;
             for (int i = 0; i < mButtons.Count; i++)
             {
                 mButtons[i].navigation = new Navigation

@@ -815,7 +815,8 @@ namespace ShipbreakerCoop
                 {
                     alignment = TextAnchor.MiddleCenter,
                     fontSize = 15,
-                    fontStyle = FontStyle.Bold
+                    fontStyle = FontStyle.Bold,
+                    richText = false // a name is text, never markup
                 };
             }
             foreach (Avatar a in mAvatars.Values)
@@ -831,7 +832,7 @@ namespace ShipbreakerCoop
                     continue;
                 }
                 float dist = sp.z;
-                string label = mMgr.NameOf(a.Index) + (dist > 15f ? $"  {dist:0}m" : string.Empty);
+                string label = LobbyRules.CleanName(mMgr.NameOf(a.Index)) + (dist > 15f ? $"  {dist:0}m" : string.Empty);
                 var rect = new Rect(sp.x - 120f, Screen.height - sp.y - 14f, 240f, 28f);
                 Color c = ColorFor(a.Index);
                 mTagStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);

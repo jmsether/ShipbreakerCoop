@@ -163,6 +163,28 @@ namespace ShipbreakerCoop
         }
 
         // Zero-width and text-direction characters, named here so the answer does not depend on the runtime's tables.
+        /// <summary>
+        /// The same entries with repeats numbered ("Ann", "Ann (2)", "Ann (3)"), so that no two rows read the same.
+        /// A missing entry counts as an empty one. A number that is already taken is skipped.
+        /// </summary>
+        public static List<string> Distinct(IEnumerable<string> names)
+        {
+            var result = new List<string>();
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in names ?? new string[0])
+            {
+                string name = raw ?? "";
+                string unique = name;
+                // Ends within count + 1 tries: each try that fails is a text some earlier entry already has.
+                for (int n = 2; !taken.Add(unique); n++)
+                {
+                    unique = name + " (" + n + ")";
+                }
+                result.Add(unique);
+            }
+            return result;
+        }
+
         private static bool IsInvisible(char c)
         {
             return c == 0x00AD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF;
@@ -225,8 +247,11 @@ namespace ShipbreakerCoop
             }
         }
 
-        /// <summary>Where this player is, for the others to see.</summary>
-        public static MemberPlace LocalPlace(bool inLevel, bool loading, bool inSharedShip)
+        /// <summary>
+        /// Where this player is, for the others to see. A guest in a level without the shared ship is waiting for it.
+        /// The host owns the ship and waits for nothing: in a level without an open shift (the hab) the host is away.
+        /// </summary>
+        public static MemberPlace LocalPlace(bool isHost, bool inLevel, bool loading, bool inSharedShip)
         {
             if (loading)
             {
@@ -236,7 +261,11 @@ namespace ShipbreakerCoop
             {
                 return MemberPlace.Away;
             }
-            return inSharedShip ? MemberPlace.Aboard : MemberPlace.Loading;
+            if (inSharedShip)
+            {
+                return MemberPlace.Aboard;
+            }
+            return isHost ? MemberPlace.Away : MemberPlace.Loading;
         }
 
         /// <summary>Only an explicit "0" closes the shift: a host on an older version publishes nothing and still lets friends in.</summary>

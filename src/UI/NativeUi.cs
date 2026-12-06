@@ -1,6 +1,7 @@
 using System;
 using BBI.Unity.Game;
 using Doozy.Engine.UI;
+using HarmonyLib;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -27,6 +28,30 @@ namespace ShipbreakerCoop
         private const string kCategory = "ShipbreakerCoop";
 
         /// <summary>A copy of a native menu button under parent, with its own label and click.</summary>
+        /// <summary>
+        /// Gives a copy its template's resting colours. A pause-menu button keeps its highlight while its sub-screen
+        /// was the last one used, and a copy takes whatever colours it wakes up with for its resting ones: without
+        /// this, every copy of such a button would look selected for good. The template's own resting colours are
+        /// stored on it (by the game, when it woke up) and travel with every copy.
+        /// </summary>
+        private static void RestColors(GameObject template, GameObject copy)
+        {
+            ButtonTextSelectionOptions from = template.GetComponent<ButtonTextSelectionOptions>();
+            ButtonTextSelectionOptions to = copy.GetComponent<ButtonTextSelectionOptions>();
+            if (from == null || to == null)
+            {
+                return; // not that kind of button (the front end's buttons are not)
+            }
+            Color text = Traverse.Create(from).Field("mDefaultTextColor").GetValue<Color>();
+            if (text.a <= 0.01f)
+            {
+                return; // the template never woke up, so it has nothing stored: keep the colours as copied
+            }
+            Traverse.Create(to).Field("mDefaultTextColor").SetValue(text);
+            Traverse.Create(to).Field("mDefaultFrameColor").SetValue(Traverse.Create(from).Field("mDefaultFrameColor").GetValue<Color>());
+            to.ResetColor();
+        }
+
         public static GameObject CloneButton(GameObject template, Transform parent, string name, string label, Action onClick)
         {
             GameObject go = UnityEngine.Object.Instantiate(template, parent, false);
@@ -60,6 +85,7 @@ namespace ShipbreakerCoop
                 {
                     main.Interactable = true; // also repaints a copy of a greyed-out template
                 }
+                RestColors(template, go);
                 // The template may have been highlighted when it was copied.
                 ExecuteEvents.Execute(go, new BaseEventData(EventSystem.current), ExecuteEvents.deselectHandler);
                 return go;

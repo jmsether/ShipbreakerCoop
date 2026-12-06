@@ -15,7 +15,10 @@ namespace ShipbreakerCoop
         private const string kLobbyKey = "sbcoop";
 
         public bool Initialized { get; private set; }
-        public CSteamID LobbyId { get; private set; } = CSteamID.Nil;
+        // Which lobby is wanted: Steam answers create and join requests later, and an answer to a request that
+        // was cancelled or replaced in the meantime must not take effect (see LobbyIntent).
+        private readonly LobbyIntent mIntent = new LobbyIntent();
+        public CSteamID LobbyId => new CSteamID(mIntent.Held);
         public CSteamID LobbyOwner => LobbyId.IsValid() ? SteamMatchmaking.GetLobbyOwner(LobbyId) : CSteamID.Nil;
         public CSteamID Me => Initialized ? SteamUser.GetSteamID() : CSteamID.Nil;
         public string MyName => Initialized ? SteamFriends.GetPersonaName() : "Player";
@@ -110,6 +113,7 @@ namespace ShipbreakerCoop
                 return;
             }
             LeaveLobby();
+            mIntent.AskCreate();
             SteamAPICall_t call = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypeFriendsOnly, maxMembers);
             mLobbyCreatedResult.Set(call);
         }
@@ -125,6 +129,7 @@ namespace ShipbreakerCoop
                 return;
             }
             LeaveLobby();
+            mIntent.AskJoin(lobby.m_SteamID);
             CoopPlugin.Log.LogInfo($"Joining lobby {lobby.m_SteamID}...");
             SteamMatchmaking.JoinLobby(lobby);
         }
@@ -140,7 +145,7 @@ namespace ShipbreakerCoop
                 SteamMatchmaking.LeaveLobby(LobbyId);
                 CoopPlugin.Log.LogInfo("Left lobby.");
             }
-            LobbyId = CSteamID.Nil;
+            mIntent.Drop(); // also forgets a create or join that Steam has not answered yet
             try
             {
                 SteamFriends.ClearRichPresence();
@@ -339,10 +344,18 @@ namespace ShipbreakerCoop
             if (ioFailure || result.m_eResult != EResult.k_EResultOK)
             {
                 CoopPlugin.Log.LogError($"Lobby creation failed: {result.m_eResult} (ioFailure={ioFailure})");
-                LobbyCreated?.Invoke(false, "Steam could not create a lobby (" + result.m_eResult + ").");
+                if (mIntent.CreateFailed())
+                {
+                    LobbyCreated?.Invoke(false, "Steam could not create a lobby (" + result.m_eResult + ").");
+                }
                 return;
             }
-            LobbyId = new CSteamID(result.m_ulSteamIDLobby);
+            if (!mIntent.Created(result.m_ulSteamIDLobby))
+            {
+                SteamMatchmaking.LeaveLobby(new CSteamID(result.m_ulSteamIDLobby));
+                CoopPlugin.Log.LogInfo("Left a lobby that Steam created after hosting was cancelled.");
+                return;
+            }
             SteamMatchmaking.SetLobbyData(LobbyId, kLobbyKey, CoopPlugin.ProtocolVersion.ToString());
             SteamMatchmaking.SetLobbyData(LobbyId, "host", MyName);
             SetRichPresence();
@@ -370,21 +383,21 @@ namespace ShipbreakerCoop
             if (ev.m_EChatRoomEnterResponse != 1)
             {
                 CoopPlugin.Log.LogWarning($"Could not enter lobby {ev.m_ulSteamIDLobby} (response {ev.m_EChatRoomEnterResponse}).");
-                if (mgr != null && mgr.IsClient && mgr.HostPeer == null)
+                if (mIntent.EnterFailed(ev.m_ulSteamIDLobby) && mgr != null && mgr.IsClient && mgr.HostPeer == null)
                 {
                     mgr.Notify("Could not join that lobby. It may be full or closed.");
                     mgr.Leave("Lobby enter failed");
                 }
                 return;
             }
-            if (mgr != null && mgr.IsHost && SteamMatchmaking.GetLobbyOwner(entered) != Me)
+            if (!mIntent.Entered(ev.m_ulSteamIDLobby, SteamMatchmaking.GetLobbyOwner(entered) == Me))
             {
-                // A join we started earlier finished after we chose to host: leave it, keep our own lobby.
+                // A join that finished after it was cancelled, or after we chose to host or to join someone else:
+                // leave it, and keep what is wanted now.
                 SteamMatchmaking.LeaveLobby(entered);
-                CoopPlugin.Log.LogWarning("Left a lobby whose join finished after we started hosting.");
+                CoopPlugin.Log.LogInfo("Left a lobby whose join finished after it was no longer wanted.");
                 return;
             }
-            LobbyId = entered;
             SetRichPresence();
             CoopPlugin.Log.LogInfo($"Entered lobby {LobbyId.m_SteamID}, owner {LobbyOwner.m_SteamID}");
             LobbyEntered?.Invoke(LobbyId);
